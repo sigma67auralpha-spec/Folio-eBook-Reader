@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -25,16 +27,21 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FolderCopy
@@ -42,8 +49,11 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -60,6 +70,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +90,11 @@ import com.example.data.model.BookWithRelations
 import com.example.data.model.LibrarySortOrder
 import com.example.data.model.LibraryViewMode
 import com.example.data.model.ReadStatus
+import com.example.data.model.ShelfEntity
+import com.example.ui.components.BatchAssignShelvesDialog
+import com.example.ui.components.BatchDeleteBooksDialog
+import com.example.ui.components.BatchSetSeriesDialog
+import com.example.ui.components.BatchSetStatusDialog
 import com.example.ui.components.BookCover
 import com.example.ui.components.formatBadgeColors
 import com.example.ui.viewmodel.LibraryFilterChip
@@ -152,12 +168,14 @@ internal fun buildLibraryDisplayEntries(
     return entries
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     state: LibraryUiState,
     onOpenBook: (Long) -> Unit,
     onImportBooks: () -> Unit,
     onLinkFolder: () -> Unit,
+    onRescanAllFolders: () -> Unit,
     onSearchChange: (String) -> Unit,
     onSelectFilter: (LibraryFilterChip) -> Unit,
     onClearTagFilter: () -> Unit,
@@ -166,6 +184,11 @@ fun LibraryScreen(
     onSelectSortOrder: (LibrarySortOrder) -> Unit,
     onEditMetadata: (BookWithRelations) -> Unit,
     onAssignShelves: (BookWithRelations) -> Unit,
+    onCreateShelf: (String) -> Unit,
+    onBatchAddToShelves: (Set<Long>, Set<Long>) -> Unit,
+    onBatchSetSeries: (List<BookEntity>, String, Boolean) -> Unit,
+    onBatchSetReadStatus: (List<BookEntity>, ReadStatus) -> Unit,
+    onBatchDeleteBooks: (List<BookEntity>, Boolean) -> Unit,
     onRefreshBook: (BookEntity) -> Unit,
     onExportNotes: (BookEntity) -> Unit,
     onRemoveBook: (BookEntity) -> Unit,
@@ -174,6 +197,24 @@ fun LibraryScreen(
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var contextMenuBook by remember { mutableStateOf<BookWithRelations?>(null) }
     var activeSeriesName by remember { mutableStateOf<String?>(null) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedBookIds by remember { mutableStateOf(setOf<Long>()) }
+    var showBatchShelves by remember { mutableStateOf(false) }
+    var showBatchSeries by remember { mutableStateOf(false) }
+    var showBatchStatus by remember { mutableStateOf(false) }
+    var showBatchDelete by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = selectionMode) {
+        selectionMode = false
+        selectedBookIds = emptySet()
+    }
+
+    val toggleBookSelected: (Long) -> Unit = { id ->
+        selectedBookIds = if (id in selectedBookIds) selectedBookIds - id else selectedBookIds + id
+    }
+    val selectedBookEntities = remember(state.allBooks, selectedBookIds) {
+        state.allBooks.filter { it.book.id in selectedBookIds }.map { it.book }
+    }
 
     val displayEntries = remember(
         state.filteredBooks,
@@ -195,96 +236,144 @@ fun LibraryScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Header row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.displaySmall,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Outlined.Lock,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "${state.allBooks.size} local book${if (state.allBooks.size == 1) "" else "s"} • Private",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = onToggleGroupSeries,
-                        modifier = Modifier.testTag("toggle_series_stacks_button")
+            // Header row (or multi-select bar)
+            if (selectionMode) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = if (state.preferences.groupSeriesInLibrary)
-                                Icons.Filled.Layers else Icons.Outlined.Layers,
-                            tint = if (state.preferences.groupSeriesInLibrary)
-                                MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            contentDescription = "Toggle series stacks"
-                        )
-                    }
-                    IconButton(
-                        onClick = onToggleViewMode,
-                        modifier = Modifier.testTag("toggle_view_mode_button")
-                    ) {
-                        Icon(
-                            imageVector = if (state.preferences.libraryViewMode == LibraryViewMode.GRID)
-                                Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.GridView,
-                            contentDescription = "Toggle grid or list view"
-                        )
-                    }
-                    Box {
-                        IconButton(
-                            onClick = { sortMenuExpanded = true },
-                            modifier = Modifier.testTag("sort_menu_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Outlined.Sort, contentDescription = "Sort library")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    selectionMode = false
+                                    selectedBookIds = emptySet()
+                                },
+                                modifier = Modifier.testTag("exit_selection_mode_button")
+                            ) {
+                                Icon(Icons.Outlined.Close, contentDescription = "Exit selection mode")
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "${selectedBookIds.size} selected",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
-                        DropdownMenu(
-                            expanded = sortMenuExpanded,
-                            onDismissRequest = { sortMenuExpanded = false }
-                        ) {
-                            LibrarySortOrder.entries.forEach { order ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            order.label,
-                                            fontWeight = if (order == state.preferences.librarySortOrder)
-                                                FontWeight.Bold else FontWeight.Normal
-                                        )
-                                    },
-                                    onClick = {
-                                        onSelectSortOrder(order)
-                                        sortMenuExpanded = false
-                                    }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val allFilteredIds = state.filteredBooks.map { it.book.id }.toSet()
+                            val allSelected = allFilteredIds.isNotEmpty() && allFilteredIds.all { it in selectedBookIds }
+                            IconButton(
+                                onClick = {
+                                    selectedBookIds = if (allSelected) emptySet() else allFilteredIds
+                                },
+                                modifier = Modifier.testTag("select_all_books_button")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.SelectAll,
+                                    contentDescription = if (allSelected) "Clear selection" else "Select all"
                                 )
                             }
                         }
                     }
-                    IconButton(
-                        onClick = onLinkFolder,
-                        modifier = Modifier.testTag("link_folder_button")
-                    ) {
-                        Icon(Icons.Outlined.CreateNewFolder, contentDescription = "Link local folder")
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.displaySmall,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Outlined.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "${state.allBooks.size} local book${if (state.allBooks.size == 1) "" else "s"} • Private",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onToggleGroupSeries,
+                            modifier = Modifier.testTag("toggle_series_stacks_button")
+                        ) {
+                            Icon(
+                                imageVector = if (state.preferences.groupSeriesInLibrary)
+                                    Icons.Filled.Layers else Icons.Outlined.Layers,
+                                tint = if (state.preferences.groupSeriesInLibrary)
+                                    MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                contentDescription = "Toggle series stacks"
+                            )
+                        }
+                        IconButton(
+                            onClick = onToggleViewMode,
+                            modifier = Modifier.testTag("toggle_view_mode_button")
+                        ) {
+                            Icon(
+                                imageVector = if (state.preferences.libraryViewMode == LibraryViewMode.GRID)
+                                    Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.GridView,
+                                contentDescription = "Toggle grid or list view"
+                            )
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { sortMenuExpanded = true },
+                                modifier = Modifier.testTag("sort_menu_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.Sort, contentDescription = "Sort library")
+                            }
+                            DropdownMenu(
+                                expanded = sortMenuExpanded,
+                                onDismissRequest = { sortMenuExpanded = false }
+                            ) {
+                                LibrarySortOrder.entries.forEach { order ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                order.label,
+                                                fontWeight = if (order == state.preferences.librarySortOrder)
+                                                    FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            onSelectSortOrder(order)
+                                            sortMenuExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(
+                            onClick = onLinkFolder,
+                            modifier = Modifier.testTag("link_folder_button")
+                        ) {
+                            Icon(Icons.Outlined.CreateNewFolder, contentDescription = "Link local folder")
+                        }
                     }
                 }
             }
 
-            if (state.isImporting) {
+            if (state.isImporting || state.isRefreshingFolders) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
@@ -315,6 +404,26 @@ fun LibraryScreen(
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (state.allBooks.isNotEmpty() && !selectionMode) {
+                    AssistChip(
+                        onClick = { selectionMode = true },
+                        label = { Text("Select") },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        modifier = Modifier.testTag("library_select_chip")
+                    )
+                }
+                if (state.watchedFolders.isNotEmpty() && !selectionMode) {
+                    AssistChip(
+                        onClick = onRescanAllFolders,
+                        label = { Text("Sync") },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        modifier = Modifier.testTag("library_sync_folders_chip")
+                    )
+                }
                 if (state.activeTagFilter != null) {
                     FilterChip(
                         selected = true,
@@ -332,84 +441,130 @@ fun LibraryScreen(
                 }
             }
 
-            if (state.filteredBooks.isEmpty()) {
-                EmptyLibraryPlaceholder(
-                    hasAnyBooks = state.allBooks.isNotEmpty(),
-                    onImportBooks = onImportBooks,
-                    onLinkFolder = onLinkFolder
-                )
-            } else if (state.preferences.libraryViewMode == LibraryViewMode.GRID) {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = state.preferences.libraryDensity.minCellDp.dp),
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 88.dp, top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    val hero = state.continueReadingBook
-                    if (state.preferences.showContinueReading && hero != null && state.searchQuery.isBlank() && state.activeFilter == LibraryFilterChip.ALL) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "continue_reading_hero") {
-                            ContinueReadingCard(
-                                item = hero,
-                                showProgressBar = state.preferences.showProgressBars,
-                                onResume = { onOpenBook(hero.book.id) }
-                            )
-                        }
-                    }
-                    items(displayEntries, key = { it.key }) { entry ->
-                        when (entry) {
-                            is LibraryDisplayEntry.SingleBook -> {
-                                BookGridCard(
-                                    item = entry.item,
-                                    showFormatBadge = state.preferences.showFormatBadges,
+            PullToRefreshBox(
+                isRefreshing = state.isRefreshingFolders,
+                onRefresh = onRescanAllFolders,
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) {
+                if (state.filteredBooks.isEmpty()) {
+                    EmptyLibraryPlaceholder(
+                        hasAnyBooks = state.allBooks.isNotEmpty(),
+                        onImportBooks = onImportBooks,
+                        onLinkFolder = onLinkFolder
+                    )
+                } else if (state.preferences.libraryViewMode == LibraryViewMode.GRID) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = state.preferences.libraryDensity.minCellDp.dp),
+                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 96.dp, top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        val hero = state.continueReadingBook
+                        if (!selectionMode &&
+                            state.preferences.showContinueReading &&
+                            hero != null &&
+                            state.searchQuery.isBlank() &&
+                            state.activeFilter == LibraryFilterChip.ALL
+                        ) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "continue_reading_hero") {
+                                ContinueReadingCard(
+                                    item = hero,
                                     showProgressBar = state.preferences.showProgressBars,
-                                    onOpen = { onOpenBook(entry.item.book.id) },
-                                    onOpenMenu = { contextMenuBook = entry.item }
-                                )
-                            }
-                            is LibraryDisplayEntry.SeriesStack -> {
-                                SeriesStackGridCard(
-                                    stack = entry,
-                                    showProgressBar = state.preferences.showProgressBars,
-                                    onOpenStack = { activeSeriesName = entry.seriesName }
+                                    onResume = { onOpenBook(hero.book.id) }
                                 )
                             }
                         }
-                    }
-                }
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 88.dp, top = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    val hero = state.continueReadingBook
-                    if (state.preferences.showContinueReading && hero != null && state.searchQuery.isBlank() && state.activeFilter == LibraryFilterChip.ALL) {
-                        item(key = "continue_reading_hero_list") {
-                            ContinueReadingCard(
-                                item = hero,
-                                showProgressBar = state.preferences.showProgressBars,
-                                onResume = { onOpenBook(hero.book.id) }
-                            )
+                        items(displayEntries, key = { it.key }) { entry ->
+                            when (entry) {
+                                is LibraryDisplayEntry.SingleBook -> {
+                                    val isSelected = entry.item.book.id in selectedBookIds
+                                    BookGridCard(
+                                        item = entry.item,
+                                        showFormatBadge = state.preferences.showFormatBadges,
+                                        showProgressBar = state.preferences.showProgressBars,
+                                        selectionMode = selectionMode,
+                                        isSelected = isSelected,
+                                        onOpen = {
+                                            if (selectionMode) {
+                                                toggleBookSelected(entry.item.book.id)
+                                            } else {
+                                                onOpenBook(entry.item.book.id)
+                                            }
+                                        },
+                                        onOpenMenu = {
+                                            if (selectionMode) {
+                                                toggleBookSelected(entry.item.book.id)
+                                            } else {
+                                                contextMenuBook = entry.item
+                                            }
+                                        }
+                                    )
+                                }
+                                is LibraryDisplayEntry.SeriesStack -> {
+                                    SeriesStackGridCard(
+                                        stack = entry,
+                                        showProgressBar = state.preferences.showProgressBars,
+                                        onOpenStack = { activeSeriesName = entry.seriesName }
+                                    )
+                                }
+                            }
                         }
                     }
-                    items(displayEntries, key = { it.key }) { entry ->
-                        when (entry) {
-                            is LibraryDisplayEntry.SingleBook -> {
-                                BookListRow(
-                                    item = entry.item,
-                                    showFormatBadge = state.preferences.showFormatBadges,
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 96.dp, top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        val hero = state.continueReadingBook
+                        if (!selectionMode &&
+                            state.preferences.showContinueReading &&
+                            hero != null &&
+                            state.searchQuery.isBlank() &&
+                            state.activeFilter == LibraryFilterChip.ALL
+                        ) {
+                            item(key = "continue_reading_hero_list") {
+                                ContinueReadingCard(
+                                    item = hero,
                                     showProgressBar = state.preferences.showProgressBars,
-                                    onOpen = { onOpenBook(entry.item.book.id) },
-                                    onOpenMenu = { contextMenuBook = entry.item }
+                                    onResume = { onOpenBook(hero.book.id) }
                                 )
                             }
-                            is LibraryDisplayEntry.SeriesStack -> {
-                                SeriesStackListRow(
-                                    stack = entry,
-                                    showProgressBar = state.preferences.showProgressBars,
-                                    onOpenStack = { activeSeriesName = entry.seriesName }
-                                )
+                        }
+                        items(displayEntries, key = { it.key }) { entry ->
+                            when (entry) {
+                                is LibraryDisplayEntry.SingleBook -> {
+                                    val isSelected = entry.item.book.id in selectedBookIds
+                                    BookListRow(
+                                        item = entry.item,
+                                        showFormatBadge = state.preferences.showFormatBadges,
+                                        showProgressBar = state.preferences.showProgressBars,
+                                        selectionMode = selectionMode,
+                                        isSelected = isSelected,
+                                        onOpen = {
+                                            if (selectionMode) {
+                                                toggleBookSelected(entry.item.book.id)
+                                            } else {
+                                                onOpenBook(entry.item.book.id)
+                                            }
+                                        },
+                                        onOpenMenu = {
+                                            if (selectionMode) {
+                                                toggleBookSelected(entry.item.book.id)
+                                            } else {
+                                                contextMenuBook = entry.item
+                                            }
+                                        }
+                                    )
+                                }
+                                is LibraryDisplayEntry.SeriesStack -> {
+                                    SeriesStackListRow(
+                                        stack = entry,
+                                        showProgressBar = state.preferences.showProgressBars,
+                                        onOpenStack = { activeSeriesName = entry.seriesName }
+                                    )
+                                }
                             }
                         }
                     }
@@ -417,17 +572,66 @@ fun LibraryScreen(
             }
         }
 
-        ExtendedFloatingActionButton(
-            onClick = onImportBooks,
-            icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
-            text = { Text("Import") },
-            containerColor = MaterialTheme.colorScheme.secondary,
-            contentColor = MaterialTheme.colorScheme.onSecondary,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(20.dp)
-                .testTag("import_books_fab")
-        )
+        if (selectionMode) {
+            Surface(
+                tonalElevation = 6.dp,
+                shadowElevation = 6.dp,
+                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+            ) {
+                val hasSelection = selectedBookIds.isNotEmpty()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    BatchBarButton(
+                        icon = Icons.Outlined.FolderCopy,
+                        label = "Shelf",
+                        enabled = hasSelection,
+                        testTag = "batch_action_shelf",
+                        onClick = { showBatchShelves = true }
+                    )
+                    BatchBarButton(
+                        icon = Icons.Outlined.Layers,
+                        label = "Series",
+                        enabled = hasSelection,
+                        testTag = "batch_action_series",
+                        onClick = { showBatchSeries = true }
+                    )
+                    BatchBarButton(
+                        icon = Icons.Outlined.DoneAll,
+                        label = "Status",
+                        enabled = hasSelection,
+                        testTag = "batch_action_status",
+                        onClick = { showBatchStatus = true }
+                    )
+                    BatchBarButton(
+                        icon = Icons.Outlined.DeleteOutline,
+                        label = "Delete",
+                        enabled = hasSelection,
+                        isDestructive = true,
+                        testTag = "batch_action_delete",
+                        onClick = { showBatchDelete = true }
+                    )
+                }
+            }
+        } else {
+            ExtendedFloatingActionButton(
+                onClick = onImportBooks,
+                icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
+                text = { Text("Import") },
+                containerColor = MaterialTheme.colorScheme.secondary,
+                contentColor = MaterialTheme.colorScheme.onSecondary,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(20.dp)
+                    .testTag("import_books_fab")
+            )
+        }
     }
 
     activeSeriesStack?.let { stack ->
@@ -453,6 +657,12 @@ fun LibraryScreen(
                 activeSeriesName = null
                 onOpenBook(item.book.id)
             },
+            onSelectMultiple = {
+                contextMenuBook = null
+                activeSeriesName = null
+                selectionMode = true
+                selectedBookIds = selectedBookIds + item.book.id
+            },
             onEditMetadata = {
                 contextMenuBook = null
                 onEditMetadata(item)
@@ -472,6 +682,60 @@ fun LibraryScreen(
             onRemove = {
                 contextMenuBook = null
                 onRemoveBook(item.book)
+            }
+        )
+    }
+
+    if (showBatchShelves) {
+        BatchAssignShelvesDialog(
+            selectedCount = selectedBookIds.size,
+            allShelves = state.shelves,
+            onDismiss = { showBatchShelves = false },
+            onCreateShelf = onCreateShelf,
+            onSave = { shelfIds ->
+                onBatchAddToShelves(selectedBookIds, shelfIds)
+                showBatchShelves = false
+                selectionMode = false
+                selectedBookIds = emptySet()
+            }
+        )
+    }
+
+    if (showBatchSeries) {
+        BatchSetSeriesDialog(
+            selectedCount = selectedBookIds.size,
+            onDismiss = { showBatchSeries = false },
+            onSave = { seriesName, autoNumber ->
+                onBatchSetSeries(selectedBookEntities, seriesName, autoNumber)
+                showBatchSeries = false
+                selectionMode = false
+                selectedBookIds = emptySet()
+            }
+        )
+    }
+
+    if (showBatchStatus) {
+        BatchSetStatusDialog(
+            selectedCount = selectedBookIds.size,
+            onDismiss = { showBatchStatus = false },
+            onSelect = { status ->
+                onBatchSetReadStatus(selectedBookEntities, status)
+                showBatchStatus = false
+                selectionMode = false
+                selectedBookIds = emptySet()
+            }
+        )
+    }
+
+    if (showBatchDelete) {
+        BatchDeleteBooksDialog(
+            selectedCount = selectedBookIds.size,
+            onDismiss = { showBatchDelete = false },
+            onConfirm = { deleteLocalCopy ->
+                onBatchDeleteBooks(selectedBookEntities, deleteLocalCopy)
+                showBatchDelete = false
+                selectionMode = false
+                selectedBookIds = emptySet()
             }
         )
     }
@@ -555,12 +819,42 @@ private fun ContinueReadingCard(
     }
 }
 
+@Composable
+private fun BatchBarButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    testTag: String,
+    isDestructive: Boolean = false,
+    onClick: () -> Unit
+) {
+    val tint = when {
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        isDestructive -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.primary
+    }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .testTag(testTag)
+    ) {
+        Icon(icon, contentDescription = label, tint = tint)
+        Spacer(Modifier.height(2.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = tint)
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BookGridCard(
     item: BookWithRelations,
     showFormatBadge: Boolean,
     showProgressBar: Boolean,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
     onOpen: () -> Unit,
     onOpenMenu: () -> Unit
 ) {
@@ -569,25 +863,48 @@ private fun BookGridCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
+            .then(
+                if (isSelected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)).padding(4.dp)
+                else Modifier
+            )
             .combinedClickable(onClick = onOpen, onLongClick = onOpenMenu)
             .testTag("book_grid_card_${book.id}")
     ) {
         Box {
             BookCover(book = book, showFormatBadge = showFormatBadge, modifier = Modifier.fillMaxWidth())
-            IconButton(
-                onClick = onOpenMenu,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(2.dp)
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.78f))
-            ) {
-                Icon(
-                    Icons.Outlined.MoreVert,
-                    contentDescription = "Options for ${book.title}",
-                    modifier = Modifier.size(18.dp)
-                )
+            if (selectionMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                        contentDescription = if (isSelected) "Selected" else "Not selected",
+                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            } else {
+                IconButton(
+                    onClick = onOpenMenu,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(2.dp)
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.78f))
+                ) {
+                    Icon(
+                        Icons.Outlined.MoreVert,
+                        contentDescription = "Options for ${book.title}",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -620,6 +937,8 @@ private fun BookListRow(
     item: BookWithRelations,
     showFormatBadge: Boolean,
     showProgressBar: Boolean,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
     onOpen: () -> Unit,
     onOpenMenu: () -> Unit
 ) {
@@ -627,9 +946,13 @@ private fun BookListRow(
     val (badgeBg, badgeFg) = formatBadgeColors(book.format)
     Surface(
         shape = RoundedCornerShape(14.dp),
-        tonalElevation = 1.dp,
+        tonalElevation = if (isSelected) 4.dp else 1.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (isSelected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
+                else Modifier
+            )
             .combinedClickable(onClick = onOpen, onLongClick = onOpenMenu)
             .testTag("book_list_row_${book.id}")
     ) {
@@ -671,8 +994,17 @@ private fun BookListRow(
                     }
                 }
             }
-            IconButton(onClick = onOpenMenu) {
-                Icon(Icons.Outlined.MoreVert, contentDescription = "Book actions")
+            if (selectionMode) {
+                Icon(
+                    imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                    contentDescription = if (isSelected) "Selected" else "Not selected",
+                    tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(8.dp)
+                )
+            } else {
+                IconButton(onClick = onOpenMenu) {
+                    Icon(Icons.Outlined.MoreVert, contentDescription = "Book actions")
+                }
             }
         }
     }
@@ -977,6 +1309,7 @@ private fun BookActionsBottomSheet(
     item: BookWithRelations,
     onDismiss: () -> Unit,
     onOpen: () -> Unit,
+    onSelectMultiple: () -> Unit,
     onEditMetadata: () -> Unit,
     onAssignShelves: () -> Unit,
     onRefreshBook: () -> Unit,
@@ -1040,6 +1373,7 @@ private fun BookActionsBottomSheet(
             HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp))
             Spacer(Modifier.height(4.dp))
             SheetActionRow(Icons.AutoMirrored.Outlined.MenuBook, "Read Book", onOpen)
+            SheetActionRow(Icons.Outlined.Checklist, "Select Multiple Books", onSelectMultiple)
             SheetActionRow(Icons.Outlined.Edit, "Edit Metadata & Cover", onEditMetadata)
             SheetActionRow(Icons.Outlined.FolderCopy, "Organize into Shelves", onAssignShelves)
             SheetActionRow(Icons.Outlined.Refresh, "Re-parse Book Metadata & Cover", onRefreshBook)

@@ -35,6 +35,9 @@ interface FolioDao {
     @Query("SELECT * FROM books WHERE fileHash = :hash LIMIT 1")
     suspend fun findBookByHash(hash: String): BookEntity?
 
+    @Query("SELECT * FROM books WHERE fileUri = :fileUri LIMIT 1")
+    suspend fun findBookByFileUri(fileUri: String): BookEntity?
+
     @Query("SELECT * FROM books")
     suspend fun getAllBooksSnapshot(): List<BookEntity>
 
@@ -158,6 +161,9 @@ interface FolioDao {
     // Watched folders
     @Query("SELECT * FROM watched_folders ORDER BY addedAt DESC")
     fun observeWatchedFolders(): Flow<List<WatchedFolderEntity>>
+
+    @Query("SELECT * FROM watched_folders ORDER BY addedAt DESC")
+    suspend fun getWatchedFoldersSnapshot(): List<WatchedFolderEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertWatchedFolder(folder: WatchedFolderEntity): Long

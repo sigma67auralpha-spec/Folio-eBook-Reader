@@ -7,6 +7,7 @@ object TextHtmlMdParser {
     private val PARA_SPLIT_REGEX = Regex("\n\\s*\n+")
     private val LINE_JOIN_REGEX = Regex("[ \t]*\n[ \t]*")
     private val ORDERED_LIST_REGEX = Regex("^\\d+\\.\\s+.*")
+    private val MD_FOOTNOTE_DEF_REGEX = Regex("^\\[\\^([^\\]]+)]:\\s*(.+)$")
     private val HTML_TITLE_REGEX = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val HTML_AUTHOR_REGEX = Regex("<meta[^>]*name=[\"']author[\"'][^>]*content=[\"'](.*?)[\"']", RegexOption.IGNORE_CASE)
     private val HTML_COMMENT_REGEX = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
@@ -152,6 +153,21 @@ object TextHtmlMdParser {
                     val (clean, runs) = parseInlineMarkdown(itemText)
                     blocks.add(ParagraphBlock(clean, BlockStyle.LIST_ITEM, runs))
                 }
+                MD_FOOTNOTE_DEF_REGEX.matches(trimmed) -> {
+                    flushParagraph()
+                    val match = MD_FOOTNOTE_DEF_REGEX.matchEntire(trimmed)!!
+                    val id = match.groupValues[1].trim()
+                    val bodyText = match.groupValues[2].trim()
+                    val (clean, runs) = parseInlineMarkdown("[$id] $bodyText")
+                    blocks.add(
+                        ParagraphBlock(
+                            text = clean,
+                            style = BlockStyle.BODY,
+                            runs = runs,
+                            anchorIds = listOf("fn-$id", id)
+                        )
+                    )
+                }
                 else -> {
                     if (paraBuffer.isNotEmpty()) paraBuffer.append(' ')
                     paraBuffer.append(trimmed)
@@ -198,7 +214,8 @@ object TextHtmlMdParser {
      */
     fun extractHtmlBlocks(
         html: String,
-        imageResolver: ((String) -> String?)? = null
+        imageResolver: ((String) -> String?)? = null,
+        linkResolver: ((String) -> String)? = null
     ): List<ParagraphBlock> {
         val cleaned = html
             .let { if ("<!--" in it) it.replace(HTML_COMMENT_REGEX, "") else it }
@@ -209,6 +226,7 @@ object TextHtmlMdParser {
         val blocks = mutableListOf<ParagraphBlock>()
         val currentText = StringBuilder()
         val currentRuns = mutableListOf<TextRun>()
+        val currentAnchors = mutableListOf<String>()
         var currentBlockStyle = BlockStyle.BODY
 
         var boldDepth = 0
@@ -218,6 +236,8 @@ object TextHtmlMdParser {
         var spanStartBold = -1
         var spanStartItalic = -1
         var spanStartCode = -1
+        var activeLinkTarget: String? = null
+        var spanStartLink = -1
 
         fun closeActiveSpansAt(pos: Int) {
             if (spanStartBold in 0 until pos) {
@@ -232,6 +252,11 @@ object TextHtmlMdParser {
                 currentRuns.add(TextRun(spanStartCode, pos, code = true))
                 spanStartCode = pos
             }
+            val activeLink = activeLinkTarget
+            if (activeLink != null && spanStartLink in 0 until pos) {
+                currentRuns.add(TextRun(spanStartLink, pos, linkTarget = activeLink))
+                spanStartLink = pos
+            }
         }
 
         fun flushBlock() {
@@ -241,12 +266,17 @@ object TextHtmlMdParser {
             currentText.clear()
             val runsSnapshot = currentRuns.toList()
             currentRuns.clear()
+            val anchorsSnapshot = currentAnchors.distinct()
+            currentAnchors.clear()
 
             if (raw.isBlank()) {
                 currentBlockStyle = BlockStyle.BODY
                 spanStartBold = if (boldDepth > 0) 0 else -1
                 spanStartItalic = if (italicDepth > 0) 0 else -1
                 spanStartCode = if (codeDepth > 0) 0 else -1
+                spanStartLink = if (activeLinkTarget != null) 0 else -1
+                // Keep anchors if this was an anchor-only wrapper before the next paragraph
+                if (anchorsSnapshot.isNotEmpty()) currentAnchors.addAll(anchorsSnapshot)
                 return
             }
 
@@ -264,13 +294,21 @@ object TextHtmlMdParser {
                     val e = (r.end + shift).coerceIn(s, prefix.length + trimmed.length)
                     if (s < e) r.copy(start = s, end = e) else null
                 }
-                blocks.add(ParagraphBlock(prefix + trimmed, currentBlockStyle, adjustedRuns))
+                blocks.add(
+                    ParagraphBlock(
+                        text = prefix + trimmed,
+                        style = currentBlockStyle,
+                        runs = adjustedRuns,
+                        anchorIds = anchorsSnapshot
+                    )
+                )
             }
 
             currentBlockStyle = BlockStyle.BODY
             spanStartBold = if (boldDepth > 0) 0 else -1
             spanStartItalic = if (italicDepth > 0) 0 else -1
             spanStartCode = if (codeDepth > 0) 0 else -1
+            spanStartLink = if (activeLinkTarget != null) 0 else -1
         }
 
         fun appendNormalizedText(segment: String) {
@@ -351,6 +389,8 @@ object TextHtmlMdParser {
                         flushBlock()
                     } else {
                         flushBlock()
+                        val blockId = extractAttr(body, "id")?.let { decodeHtmlEntities(it).trim() }
+                        if (!blockId.isNullOrBlank()) currentAnchors.add(blockId)
                         if (!isSelfClosing) {
                             currentBlockStyle = when (tagName) {
                                 "h1" -> BlockStyle.HEADING_1
@@ -365,6 +405,32 @@ object TextHtmlMdParser {
                                 else -> BlockStyle.BODY
                             }
                         }
+                    }
+                }
+                tagName == "a" -> {
+                    if (!isClosing) {
+                        val anchorId = (extractAttr(body, "id") ?: extractAttr(body, "name"))
+                            ?.let { decodeHtmlEntities(it).trim() }
+                        if (!anchorId.isNullOrBlank()) currentAnchors.add(anchorId)
+                        if (!isSelfClosing) {
+                            val rawHref = extractAttr(body, "href")?.let { decodeHtmlEntities(it).trim() }
+                            if (!rawHref.isNullOrBlank() &&
+                                !rawHref.startsWith("http://", ignoreCase = true) &&
+                                !rawHref.startsWith("https://", ignoreCase = true) &&
+                                !rawHref.startsWith("mailto:", ignoreCase = true) &&
+                                !rawHref.startsWith("javascript:", ignoreCase = true)
+                            ) {
+                                activeLinkTarget = linkResolver?.invoke(rawHref) ?: rawHref
+                                spanStartLink = currentText.length
+                            }
+                        }
+                    } else {
+                        val activeLink = activeLinkTarget
+                        if (activeLink != null && spanStartLink in 0 until currentText.length) {
+                            currentRuns.add(TextRun(spanStartLink, currentText.length, linkTarget = activeLink))
+                        }
+                        activeLinkTarget = null
+                        spanStartLink = -1
                     }
                 }
                 tagName == "b" || tagName == "strong" -> {
@@ -402,6 +468,10 @@ object TextHtmlMdParser {
                             spanStartCode = -1
                         }
                     }
+                }
+                !isClosing && tagName != "meta" && tagName != "link" -> {
+                    val inlineId = extractAttr(body, "id")?.let { decodeHtmlEntities(it).trim() }
+                    if (!inlineId.isNullOrBlank()) currentAnchors.add(inlineId)
                 }
             }
         }
@@ -507,6 +577,18 @@ object TextHtmlMdParser {
                         val inner = input.substring(i + 1, close)
                         out.append(inner)
                         runs.add(TextRun(start, out.length, code = true))
+                        i = close + 1
+                    } else {
+                        out.append(input[i]); i++
+                    }
+                }
+                input.startsWith("[^", i) -> {
+                    val close = input.indexOf(']', i + 2)
+                    if (close > i + 2 && (close + 1 >= input.length || input[close + 1] != ':')) {
+                        val id = input.substring(i + 2, close).trim()
+                        val start = out.length
+                        out.append("[$id]")
+                        runs.add(TextRun(start, out.length, linkTarget = "#fn-$id"))
                         i = close + 1
                     } else {
                         out.append(input[i]); i++

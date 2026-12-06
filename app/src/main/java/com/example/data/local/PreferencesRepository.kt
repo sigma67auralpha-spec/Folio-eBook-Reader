@@ -99,6 +99,9 @@ class PreferencesRepository(private val context: Context) {
         val APP_ACCENT = stringPreferencesKey("app_accent")
         val LIBRARY_DENSITY = stringPreferencesKey("library_density")
         val GROUP_SERIES_IN_LIBRARY = booleanPreferencesKey("group_series_in_library")
+        val AUTO_SCAN_WATCHED_FOLDERS = booleanPreferencesKey("auto_scan_watched_folders")
+        val TWO_PAGE_SPREAD_IN_LANDSCAPE = booleanPreferencesKey("two_page_spread_in_landscape")
+        val E_INK_MODE = booleanPreferencesKey("e_ink_mode")
         val COMIC_RTL = booleanPreferencesKey("comic_rtl")
         val COMIC_DOUBLE_SPREAD = booleanPreferencesKey("comic_double_spread")
         val PDF_MARGIN_CROP = booleanPreferencesKey("pdf_margin_crop")
@@ -205,6 +208,9 @@ class PreferencesRepository(private val context: Context) {
             libraryDensity = prefs[Keys.LIBRARY_DENSITY]?.let { runCatching { LibraryDensity.valueOf(it) }.getOrNull() }
                 ?: LibraryDensity.COMFORTABLE,
             groupSeriesInLibrary = prefs[Keys.GROUP_SERIES_IN_LIBRARY] ?: true,
+            autoScanWatchedFolders = prefs[Keys.AUTO_SCAN_WATCHED_FOLDERS] ?: true,
+            twoPageSpreadInLandscape = prefs[Keys.TWO_PAGE_SPREAD_IN_LANDSCAPE] ?: true,
+            eInkMode = prefs[Keys.E_INK_MODE] ?: false,
             comicRtl = prefs[Keys.COMIC_RTL] ?: false,
             comicDoubleSpread = prefs[Keys.COMIC_DOUBLE_SPREAD] ?: false,
             pdfMarginCrop = prefs[Keys.PDF_MARGIN_CROP] ?: false,
@@ -289,6 +295,9 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.APP_ACCENT] = next.appAccent.name
             prefs[Keys.LIBRARY_DENSITY] = next.libraryDensity.name
             prefs[Keys.GROUP_SERIES_IN_LIBRARY] = next.groupSeriesInLibrary
+            prefs[Keys.AUTO_SCAN_WATCHED_FOLDERS] = next.autoScanWatchedFolders
+            prefs[Keys.TWO_PAGE_SPREAD_IN_LANDSCAPE] = next.twoPageSpreadInLandscape
+            prefs[Keys.E_INK_MODE] = next.eInkMode
             prefs[Keys.COMIC_RTL] = next.comicRtl
             prefs[Keys.COMIC_DOUBLE_SPREAD] = next.comicDoubleSpread
             prefs[Keys.PDF_MARGIN_CROP] = next.pdfMarginCrop

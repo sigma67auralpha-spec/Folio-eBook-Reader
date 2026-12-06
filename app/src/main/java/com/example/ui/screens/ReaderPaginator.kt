@@ -13,6 +13,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
@@ -182,6 +183,25 @@ internal fun resolveBlockTextStyle(
     }
 }
 
+internal fun computeHighlightRangeForText(
+    fullText: String,
+    startOffset: Int,
+    endOffset: Int,
+    quoteText: String
+): IntRange {
+    if (fullText.isEmpty()) return 0 until 0
+    val hlStart = startOffset.coerceIn(0, fullText.length)
+    val hlEnd = endOffset.coerceIn(hlStart, fullText.length)
+    if (hlStart < hlEnd) return hlStart until hlEnd
+    if (quoteText.isNotBlank()) {
+        val idx = fullText.indexOf(quoteText)
+        if (idx >= 0) {
+            return idx until (idx + quoteText.length).coerceAtMost(fullText.length)
+        }
+    }
+    return 0 until fullText.length
+}
+
 internal fun buildSliceAnnotatedString(
     fullText: String,
     style: BlockStyle,
@@ -191,7 +211,8 @@ internal fun buildSliceAnnotatedString(
     prefs: ReaderPreferences,
     inkColor: Color,
     startChar: Int = 0,
-    endChar: Int = fullText.length
+    endChar: Int = fullText.length,
+    linkColor: Color = Color(0xFF2B6CB0)
 ): AnnotatedString {
     val safeStart = startChar.coerceIn(0, fullText.length)
     val safeEnd = endChar.coerceIn(safeStart, fullText.length)
@@ -218,12 +239,15 @@ internal fun buildSliceAnnotatedString(
             val s = maxOf(run.start, safeStart)
             val e = minOf(run.end, safeEnd)
             if (s < e) {
+                val isLink = !run.linkTarget.isNullOrBlank()
                 addStyle(
                     SpanStyle(
                         fontWeight = if (run.bold) FontWeight.Bold else null,
                         fontStyle = if (run.italic) FontStyle.Italic else null,
                         fontFamily = if (run.code) JetBrainsMonoFontFamily else null,
-                        background = if (run.code) inkColor.copy(alpha = 0.08f) else Color.Unspecified
+                        background = if (run.code) inkColor.copy(alpha = 0.08f) else Color.Unspecified,
+                        color = if (isLink) linkColor else Color.Unspecified,
+                        textDecoration = if (isLink) TextDecoration.Underline else null
                     ),
                     s - safeStart,
                     e - safeStart
@@ -232,7 +256,16 @@ internal fun buildSliceAnnotatedString(
         }
         if (sliceText.isNotEmpty()) {
             highlights.forEach { hl ->
-                addStyle(SpanStyle(background = Color(hl.color.hex)), 0, sliceText.length)
+                val range = computeHighlightRangeForText(fullText, hl.startOffset, hl.endOffset, hl.quoteText)
+                val clippedStart = maxOf(range.first, safeStart)
+                val clippedEnd = minOf(range.last + 1, safeEnd)
+                if (clippedStart < clippedEnd) {
+                    addStyle(
+                        SpanStyle(background = Color(hl.color.hex)),
+                        clippedStart - safeStart,
+                        clippedEnd - safeStart
+                    )
+                }
             }
             if (isTtsHighlighted) {
                 addStyle(SpanStyle(background = Color(0x33C86D3B)), 0, sliceText.length)

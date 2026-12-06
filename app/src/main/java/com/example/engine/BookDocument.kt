@@ -17,20 +17,23 @@ data class TextRun(
     val end: Int,
     val bold: Boolean = false,
     val italic: Boolean = false,
-    val code: Boolean = false
+    val code: Boolean = false,
+    val linkTarget: String? = null
 )
 
 data class ParagraphBlock(
     val text: String,
     val style: BlockStyle = BlockStyle.BODY,
     val runs: List<TextRun> = emptyList(),
-    val imagePath: String? = null
+    val imagePath: String? = null,
+    val anchorIds: List<String> = emptyList()
 )
 
 data class BookChapter(
     val index: Int,
     val title: String,
-    val blocks: List<ParagraphBlock>
+    val blocks: List<ParagraphBlock>,
+    val sourcePath: String = ""
 )
 
 data class ParsedMetadata(

@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,15 +18,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkRemove
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -311,6 +320,381 @@ fun HighlightNoteDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+internal fun extractWordRanges(text: String): List<IntRange> {
+    if (text.isBlank()) return emptyList()
+    val ranges = mutableListOf<IntRange>()
+    var i = 0
+    while (i < text.length) {
+        if (!text[i].isWhitespace()) {
+            val start = i
+            while (i < text.length && !text[i].isWhitespace()) i++
+            ranges.add(start until i)
+        } else {
+            i++
+        }
+    }
+    return ranges
+}
+
+internal fun computeSentenceRange(text: String, charOffset: Int): IntRange {
+    if (text.isEmpty()) return 0 until 0
+    val safeOffset = charOffset.coerceIn(0, text.length - 1)
+    var s = safeOffset
+    while (s > 0) {
+        val prev = text[s - 1]
+        if (prev == '.' || prev == '!' || prev == '?' || prev == '\n') {
+            break
+        }
+        s--
+    }
+    while (s < text.length && text[s].isWhitespace()) s++
+
+    var e = safeOffset
+    while (e < text.length) {
+        val ch = text[e]
+        e++
+        if (ch == '.' || ch == '!' || ch == '?' || ch == '\n') break
+    }
+    while (e > s && text[e - 1].isWhitespace()) e--
+    return if (s < e) s until e else 0 until text.length
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun TextSelectionActionSheet(
+    fullText: String,
+    initialTapCharOffset: Int,
+    enableHighlights: Boolean,
+    enableTts: Boolean,
+    onDismiss: () -> Unit,
+    onCopy: (selectedText: String) -> Unit,
+    onLookupTranslate: (selectedText: String) -> Unit,
+    onSpeak: (selectedText: String) -> Unit,
+    onSaveHighlight: (selectedText: String, startOffset: Int, endOffset: Int, note: String, color: HighlightColor) -> Unit
+) {
+    val words = remember(fullText) { extractWordRanges(fullText) }
+    val initialWordIndex = remember(fullText, initialTapCharOffset) {
+        if (words.isEmpty()) 0
+        else {
+            val exact = words.indexOfFirst { initialTapCharOffset in it }
+            if (exact >= 0) exact
+            else words.indices.minByOrNull { idx ->
+                val r = words[idx]
+                minOf(
+                    kotlin.math.abs(initialTapCharOffset - r.first),
+                    kotlin.math.abs(initialTapCharOffset - r.last)
+                )
+            } ?: 0
+        }
+    }
+
+    var startWordIdx by remember(fullText, initialTapCharOffset) { mutableIntStateOf(initialWordIndex) }
+    var endWordIdx by remember(fullText, initialTapCharOffset) { mutableIntStateOf(initialWordIndex) }
+    var scopeMode by remember(fullText, initialTapCharOffset) { mutableIntStateOf(0) } // 0=Word/Custom, 1=Sentence, 2=Paragraph
+    var note by remember { mutableStateOf("") }
+    var selectedColor by remember { mutableStateOf(HighlightColor.AMBER) }
+
+    val (selStart, selEnd) = remember(fullText, words, startWordIdx, endWordIdx, scopeMode) {
+        if (words.isEmpty()) {
+            0 to fullText.length
+        } else if (scopeMode == 2) {
+            0 to fullText.length
+        } else {
+            val sIdx = startWordIdx.coerceIn(0, words.lastIndex)
+            val eIdx = endWordIdx.coerceIn(sIdx, words.lastIndex)
+            words[sIdx].first to (words[eIdx].last + 1).coerceAtMost(fullText.length)
+        }
+    }
+    val selectedText = remember(fullText, selStart, selEnd) {
+        fullText.substring(selStart.coerceIn(0, fullText.length), selEnd.coerceIn(selStart, fullText.length))
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 600.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Select Text", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = scopeMode == 0 && startWordIdx == endWordIdx,
+                    onClick = {
+                        scopeMode = 0
+                        startWordIdx = initialWordIndex
+                        endWordIdx = initialWordIndex
+                    },
+                    label = { Text("Word") },
+                    modifier = Modifier.testTag("selection_scope_word")
+                )
+                FilterChip(
+                    selected = scopeMode == 1,
+                    onClick = {
+                        scopeMode = 1
+                        val sent = computeSentenceRange(fullText, initialTapCharOffset)
+                        if (words.isNotEmpty()) {
+                            val sIdx = words.indexOfFirst { it.last >= sent.first }.coerceAtLeast(0)
+                            val eIdx = words.indexOfLast { it.first <= sent.last }.coerceAtLeast(sIdx)
+                            startWordIdx = sIdx
+                            endWordIdx = eIdx
+                        }
+                    },
+                    label = { Text("Sentence") },
+                    modifier = Modifier.testTag("selection_scope_sentence")
+                )
+                FilterChip(
+                    selected = scopeMode == 2,
+                    onClick = {
+                        scopeMode = 2
+                        if (words.isNotEmpty()) {
+                            startWordIdx = 0
+                            endWordIdx = words.lastIndex
+                        }
+                    },
+                    label = { Text("Paragraph") },
+                    modifier = Modifier.testTag("selection_scope_paragraph")
+                )
+            }
+
+            if (words.size in 2..75) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 165.dp)
+                ) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        words.forEachIndexed { idx, range ->
+                            val wordText = fullText.substring(range.first, (range.last + 1).coerceAtMost(fullText.length))
+                            val isSelected = scopeMode == 2 || idx in startWordIdx..endWordIdx
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (isSelected) Color(selectedColor.hex).copy(alpha = 0.85f) else Color.Transparent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        scopeMode = 0
+                                        if (idx < startWordIdx) {
+                                            startWordIdx = idx
+                                        } else if (idx > endWordIdx) {
+                                            endWordIdx = idx
+                                        } else if (startWordIdx == endWordIdx) {
+                                            startWordIdx = idx
+                                            endWordIdx = idx
+                                        } else {
+                                            startWordIdx = idx
+                                            endWordIdx = idx
+                                        }
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = wordText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (words.size > 1) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Start:", style = MaterialTheme.typography.labelMedium)
+                        OutlinedButton(
+                            onClick = {
+                                scopeMode = 0
+                                if (startWordIdx > 0) startWordIdx--
+                            },
+                            enabled = startWordIdx > 0,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) { Text("◀") }
+                        OutlinedButton(
+                            onClick = {
+                                scopeMode = 0
+                                if (startWordIdx < endWordIdx) startWordIdx++
+                            },
+                            enabled = startWordIdx < endWordIdx,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) { Text("▶") }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("End:", style = MaterialTheme.typography.labelMedium)
+                        OutlinedButton(
+                            onClick = {
+                                scopeMode = 0
+                                if (endWordIdx > startWordIdx) endWordIdx--
+                            },
+                            enabled = endWordIdx > startWordIdx,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) { Text("◀") }
+                        OutlinedButton(
+                            onClick = {
+                                scopeMode = 0
+                                if (endWordIdx < words.lastIndex) endWordIdx++
+                            },
+                            enabled = endWordIdx < words.lastIndex,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) { Text("▶") }
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "“$selectedText”",
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        onCopy(selectedText)
+                        onDismiss()
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("selection_copy_button")
+                ) {
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Copy", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = {
+                        onLookupTranslate(selectedText)
+                        onDismiss()
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("selection_lookup_button")
+                ) {
+                    Icon(Icons.Outlined.Translate, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Look Up", maxLines = 1)
+                }
+                if (enableTts) {
+                    OutlinedButton(
+                        onClick = {
+                            onSpeak(selectedText)
+                            onDismiss()
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("selection_speak_button")
+                    ) {
+                        Icon(Icons.Outlined.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Speak", maxLines = 1)
+                    }
+                }
+            }
+
+            if (enableHighlights) {
+                HorizontalDivider()
+                Text("Highlight & Note", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HighlightColor.entries.forEach { option ->
+                        val selected = option == selectedColor
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Color(option.hex).copy(alpha = 0.95f))
+                                .border(
+                                    width = if (selected) 2.5.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
+                                    shape = CircleShape
+                                )
+                                .clickable { selectedColor = option }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("Margin note (optional)") },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth().testTag("selection_note_input")
+                )
+                Button(
+                    onClick = {
+                        onSaveHighlight(selectedText, selStart, selEnd, note, selectedColor)
+                        onDismiss()
+                    },
+                    enabled = selectedText.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("save_selection_highlight_button")
+                ) {
+                    Text("Save Highlight")
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+fun FootnotePopupDialog(
+    title: String,
+    footnoteText: String,
+    onDismiss: () -> Unit,
+    onJumpToLocation: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = footnoteText,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onJumpToLocation()
+                    onDismiss()
+                },
+                modifier = Modifier.testTag("footnote_jump_button")
+            ) {
+                Text("Jump to Location")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
         }
     )
 }

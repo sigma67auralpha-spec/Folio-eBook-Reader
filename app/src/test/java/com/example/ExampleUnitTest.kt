@@ -481,4 +481,99 @@ class ExampleUnitTest {
         assertEquals(initial.chapters.size, cached.chapters.size)
         assertEquals("Cached content survives source deletion.", cached.chapters.first().blocks.last().text)
     }
+
+    @Test
+    fun htmlLinkAndAnchorExtractionIgnoresExternalUrlsAndRoundTripsCacheV2() {
+        val html = """
+            <html><body>
+              <p id="p1">See <a href="#fn1">note one</a> and <a href="https://example.com">web</a>.</p>
+              <p><span id="fn1">Footnote body here.</span></p>
+            </body></html>
+        """.trimIndent()
+        val blocks = TextHtmlMdParser.extractHtmlBlocks(html)
+        assertEquals(2, blocks.size)
+        assertTrue(blocks[0].anchorIds.contains("p1"))
+        val linkRun = blocks[0].runs.firstOrNull { it.linkTarget != null }
+        assertEquals("#fn1", linkRun?.linkTarget)
+        assertEquals("note one", blocks[0].text.substring(linkRun!!.start, linkRun.end))
+        assertEquals(1, blocks[0].runs.count { it.linkTarget != null })
+        assertTrue(blocks[1].anchorIds.contains("fn1"))
+
+        val cacheDir = kotlin.io.path.createTempDirectory("folio_cache_v2").toFile()
+        cacheDir.deleteOnExit()
+        val cacheFile = File(cacheDir, "v2.bin")
+        val doc = ParsedBookContent.Reflowable(
+            metadata = com.example.engine.ParsedMetadata(title = "Links", totalUnits = 1),
+            chapters = listOf(com.example.engine.BookChapter(0, "Ch 1", blocks, sourcePath = "Text/ch1.xhtml"))
+        )
+        com.example.engine.BookCache.writeToDisk(cacheFile, doc)
+        val restored = com.example.engine.BookCache.readFromDisk(cacheFile)!!
+        assertEquals("Text/ch1.xhtml", restored.chapters[0].sourcePath)
+        assertEquals(listOf("p1"), restored.chapters[0].blocks[0].anchorIds)
+        assertEquals("#fn1", restored.chapters[0].blocks[0].runs.first { it.linkTarget != null }.linkTarget)
+    }
+
+    @Test
+    fun markdownFootnotesAndCrossChapterEpubLinksResolveAccurately() {
+        val md = "# Intro\n\nText with footnote[^alpha].\n\n[^alpha]: Explanation for alpha."
+        val parsedMd = TextHtmlMdParser.parseMarkdown(md, "MD")
+        val blocks = parsedMd.chapters.first().blocks
+        val refBlock = blocks.first { it.text.contains("Text with footnote") }
+        val defBlock = blocks.first { it.text.contains("Explanation for alpha") }
+        val refRun = refBlock.runs.firstOrNull { it.linkTarget != null }
+        assertEquals("#fn-alpha", refRun?.linkTarget)
+        assertTrue(defBlock.anchorIds.contains("fn-alpha"))
+
+        val anchorMap = com.example.ui.screens.buildChapterAnchorMap(parsedMd.chapters)
+        val resolved = com.example.ui.screens.resolveInternalLinkTarget("#fn-alpha", 0, parsedMd.chapters, anchorMap)
+        assertEquals(0 to blocks.indexOf(defBlock), resolved)
+
+        val tmp = File.createTempFile("epub_links", ".epub").apply { deleteOnExit() }
+        ZipOutputStream(tmp.outputStream()).use { zos ->
+            fun add(name: String, content: String) {
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(content.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            add("META-INF/container.xml", """<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""")
+            add(
+                "OEBPS/content.opf",
+                """<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Cross Ref</dc:title></metadata>
+                  <manifest>
+                    <item id="c1" href="Text/ch1.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="c2" href="Notes/notes.xhtml" media-type="application/xhtml+xml"/>
+                  </manifest>
+                  <spine><itemref idref="c1"/><itemref idref="c2"/></spine>
+                </package>"""
+            )
+            add("OEBPS/Text/ch1.xhtml", """<html><body><p>Jump <a href="../Notes/notes.xhtml#end1">here</a>.</p></body></html>""")
+            add("OEBPS/Notes/notes.xhtml", """<html><body><p id="end1">Endnote text.</p></body></html>""")
+        }
+        val epub = EpubParser.parse(tmp, "Fallback") as ParsedBookContent.Reflowable
+        assertEquals("OEBPS/Text/ch1.xhtml", epub.chapters[0].sourcePath)
+        val hrefTarget = epub.chapters[0].blocks[0].runs.first { it.linkTarget != null }.linkTarget!!
+        assertEquals("OEBPS/Notes/notes.xhtml#end1", hrefTarget)
+        val epubAnchors = com.example.ui.screens.buildChapterAnchorMap(epub.chapters)
+        assertEquals(1 to 0, com.example.ui.screens.resolveInternalLinkTarget(hrefTarget, 0, epub.chapters, epubAnchors))
+    }
+
+    @Test
+    fun wordSentenceSelectionAndHighlightRangeClampingAreExact() {
+        val sample = "First sentence here. Second sentence, right now! Third one?"
+        val words = com.example.ui.components.extractWordRanges(sample)
+        assertEquals("First", sample.substring(words[0]))
+        assertEquals("Third", sample.substring(words[words.size - 2]))
+
+        val midOffset = sample.indexOf("right")
+        val sentRange = com.example.ui.components.computeSentenceRange(sample, midOffset)
+        assertEquals("Second sentence, right now!", sample.substring(sentRange))
+
+        val partial = com.example.ui.screens.computeHighlightRangeForText(sample, 21, 36, "Second sentence")
+        assertEquals(21 until 36, partial)
+
+        val legacy = com.example.ui.screens.computeHighlightRangeForText(sample, 0, 0, "right now!")
+        val idx = sample.indexOf("right now!")
+        assertEquals(idx until (idx + "right now!".length), legacy)
+    }
 }

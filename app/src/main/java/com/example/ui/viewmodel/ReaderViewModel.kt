@@ -482,7 +482,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         paragraphIndex: Int,
         quoteText: String,
         noteText: String,
-        color: HighlightColor
+        color: HighlightColor,
+        startOffset: Int = 0,
+        endOffset: Int = quoteText.length
     ) {
         val currentBook = _book.value ?: return
         viewModelScope.launch {
@@ -490,8 +492,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 bookId = currentBook.id,
                 chapterIndex = chapterIndex,
                 paragraphIndex = paragraphIndex,
-                startOffset = 0,
-                endOffset = quoteText.length,
+                startOffset = startOffset,
+                endOffset = endOffset,
                 quoteText = quoteText,
                 noteText = noteText,
                 color = color

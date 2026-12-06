@@ -273,6 +273,20 @@ fun SettingsScreen(
                     testTag = "toggle_keep_awake_switch",
                     onCheckedChange = { v -> onUpdatePrefs { it.copy(keepScreenAwake = v) } }
                 )
+                FeatureToggleRow(
+                    title = "Two-Page Spread (Landscape)",
+                    subtitle = "Show two pages side-by-side on wide screens in Page-by-Page mode",
+                    checked = prefs.twoPageSpreadInLandscape,
+                    testTag = "toggle_two_page_spread_switch",
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(twoPageSpreadInLandscape = v) } }
+                )
+                FeatureToggleRow(
+                    title = "E-Ink Optimization Mode",
+                    subtitle = "Disable animations and force crisp high-contrast ink for E-Ink displays",
+                    checked = prefs.eInkMode,
+                    testTag = "toggle_eink_mode_switch",
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(eInkMode = v) } }
+                )
             }
         }
 
@@ -357,6 +371,14 @@ fun SettingsScreen(
         // Watched Folders
         item {
             SettingsCard("Linked Local Folders") {
+                FeatureToggleRow(
+                    title = "Auto-Scan Folders on Startup",
+                    subtitle = "Automatically import newly added books when Folio opens",
+                    checked = prefs.autoScanWatchedFolders,
+                    testTag = "toggle_auto_scan_folders_switch",
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(autoScanWatchedFolders = v) } }
+                )
+                Spacer(Modifier.height(6.dp))
                 OutlinedButton(
                     onClick = onLinkFolder,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)

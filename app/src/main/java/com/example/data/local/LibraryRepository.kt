@@ -140,6 +140,10 @@ class LibraryRepository(
         scanDocumentTree(treeUri, docId)
     }
 
+    suspend fun getWatchedFoldersSnapshot(): List<WatchedFolderEntity> = withContext(Dispatchers.IO) {
+        dao.getWatchedFoldersSnapshot()
+    }
+
     suspend fun rescanFolder(folder: WatchedFolderEntity): ImportResult = withContext(Dispatchers.IO) {
         val treeUri = Uri.parse(folder.treeUri)
         val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
@@ -147,6 +151,20 @@ class LibraryRepository(
         val res = scanDocumentTree(treeUri, docId)
         dao.updateFolderScanTime(folder.id, System.currentTimeMillis())
         res
+    }
+
+    suspend fun rescanAllWatchedFolders(): ImportResult = withContext(Dispatchers.IO) {
+        val folders = dao.getWatchedFoldersSnapshot()
+        var totalAdded = 0
+        var totalDup = 0
+        var totalUnsupported = 0
+        for (folder in folders) {
+            val res = rescanFolder(folder)
+            totalAdded += res.added
+            totalDup += res.skippedDuplicates
+            totalUnsupported += res.unsupported
+        }
+        ImportResult(totalAdded, totalDup, totalUnsupported)
     }
 
     suspend fun removeWatchedFolder(folder: WatchedFolderEntity) = withContext(Dispatchers.IO) {
@@ -162,24 +180,37 @@ class LibraryRepository(
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE
         )
         while (stack.isNotEmpty()) {
             val parentId = stack.removeFirst()
             val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
-            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                while (cursor.moveToNext()) {
-                    val childId = cursor.getString(0) ?: continue
-                    val name = cursor.getString(1) ?: continue
-                    val mime = cursor.getString(2) ?: ""
-                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        stack.addLast(childId)
-                    } else if (BookFormat.fromFileName(name) != null) {
-                        val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
-                        when (importSingleUri(fileUri, explicitName = name)) {
-                            SingleImportStatus.ADDED -> added++
-                            SingleImportStatus.DUPLICATE -> duplicates++
-                            SingleImportStatus.UNSUPPORTED -> unsupported++
+            runCatching {
+                context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val childId = cursor.getString(0) ?: continue
+                        val name = cursor.getString(1) ?: continue
+                        val mime = cursor.getString(2) ?: ""
+                        val sizeBytes = if (!cursor.isNull(3)) cursor.getLong(3) else -1L
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            stack.addLast(childId)
+                        } else if (BookFormat.fromFileName(name) != null) {
+                            val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                            val uriStr = fileUri.toString()
+                            val existingByUri = dao.findBookByFileUri(uriStr)
+                            if (existingByUri != null &&
+                                !existingByUri.isMissingFile &&
+                                (sizeBytes <= 0L || existingByUri.fileSizeBytes == sizeBytes)
+                            ) {
+                                duplicates++
+                                continue
+                            }
+                            when (importSingleUri(fileUri, explicitName = name)) {
+                                SingleImportStatus.ADDED -> added++
+                                SingleImportStatus.DUPLICATE -> duplicates++
+                                SingleImportStatus.UNSUPPORTED -> unsupported++
+                            }
                         }
                     }
                 }
@@ -470,6 +501,54 @@ class LibraryRepository(
     suspend fun setBookShelves(bookId: Long, shelfIds: Set<Long>) = withContext(Dispatchers.IO) {
         dao.clearShelvesForBook(bookId)
         shelfIds.forEach { sId -> dao.insertBookShelfRef(BookShelfCrossRef(bookId, sId)) }
+    }
+
+    suspend fun batchAddBooksToShelves(bookIds: Collection<Long>, shelfIds: Set<Long>) = withContext(Dispatchers.IO) {
+        for (bookId in bookIds) {
+            for (shelfId in shelfIds) {
+                dao.insertBookShelfRef(BookShelfCrossRef(bookId, shelfId))
+            }
+        }
+    }
+
+    suspend fun batchSetSeries(books: List<BookEntity>, seriesName: String, autoNumber: Boolean) = withContext(Dispatchers.IO) {
+        val cleanSeries = seriesName.trim()
+        val ordered = books.sortedBy { it.title.lowercase() }
+        ordered.forEachIndexed { idx, book ->
+            val newIndex = when {
+                cleanSeries.isEmpty() -> 0f
+                autoNumber -> (idx + 1).toFloat()
+                else -> book.seriesIndex
+            }
+            dao.updateBook(book.copy(series = cleanSeries, seriesIndex = newIndex))
+        }
+    }
+
+    suspend fun batchSetReadStatus(books: List<BookEntity>, status: ReadStatus) = withContext(Dispatchers.IO) {
+        for (book in books) {
+            val nextPct = when (status) {
+                ReadStatus.UNREAD -> 0f
+                ReadStatus.FINISHED -> 100f
+                ReadStatus.READING -> book.progressPercent.coerceIn(1f, 99f)
+            }
+            val nextUnit = if (status == ReadStatus.UNREAD) 0 else book.currentUnit
+            val nextScroll = if (status == ReadStatus.UNREAD) 0f else book.scrollFraction
+            dao.updateBook(
+                book.copy(
+                    readStatus = status,
+                    progressPercent = nextPct,
+                    currentUnit = nextUnit,
+                    scrollFraction = nextScroll
+                )
+            )
+        }
+        FolioWidgetUpdater.requestUpdate(context)
+    }
+
+    suspend fun batchDeleteBooks(books: List<BookEntity>, deleteLocalCopy: Boolean) = withContext(Dispatchers.IO) {
+        for (book in books) {
+            deleteBook(book, deleteLocalCopy)
+        }
     }
 
     suspend fun createShelf(name: String): Long = withContext(Dispatchers.IO) {

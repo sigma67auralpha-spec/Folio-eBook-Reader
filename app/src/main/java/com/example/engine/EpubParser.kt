@@ -211,10 +211,22 @@ object EpubParser {
                         }
                     } else null
 
-                    val blocks = TextHtmlMdParser.extractHtmlBlocks(html, imageResolver)
+                    val normalizedFull = normalizePath(fullPath)
+                    val linkResolver: (String) -> String = { rawHref ->
+                        val trimmed = rawHref.trim()
+                        if (trimmed.startsWith("#")) {
+                            "$normalizedFull#${trimmed.removePrefix("#")}"
+                        } else {
+                            val pathPart = trimmed.substringBefore('#')
+                            val fragPart = trimmed.substringAfter('#', "")
+                            val resolved = resolvePath(chapterDir, pathPart)
+                            if (fragPart.isNotEmpty()) "$resolved#$fragPart" else resolved
+                        }
+                    }
+
+                    val blocks = TextHtmlMdParser.extractHtmlBlocks(html, imageResolver, linkResolver)
                     if (blocks.isEmpty()) return null
 
-                    val normalizedFull = normalizePath(fullPath)
                     val lowerFull = normalizedFull.lowercase()
                     val tocTitle = tocLabels[normalizedFull]
                         ?: tocByLowerPath[lowerFull]
@@ -223,7 +235,7 @@ object EpubParser {
                         it.style == BlockStyle.HEADING_1 || it.style == BlockStyle.HEADING_2 || it.style == BlockStyle.HEADING_3
                     }?.text
                     val chapterTitle = (tocTitle ?: headingTitle ?: "Chapter ${spineIdx + 1}").take(70)
-                    return spineIdx to BookChapter(spineIdx, chapterTitle, blocks)
+                    return spineIdx to BookChapter(spineIdx, chapterTitle, blocks, sourcePath = normalizedFull)
                 }
 
                 val parsedOrdered: List<BookChapter> = if (spineItemIds.size >= 4) {

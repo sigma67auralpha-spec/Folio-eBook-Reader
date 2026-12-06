@@ -10,12 +10,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -92,6 +95,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -124,12 +128,16 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -164,9 +172,11 @@ import com.example.engine.BookChapter
 import com.example.engine.BlockStyle
 import com.example.engine.ParagraphBlock
 import com.example.engine.TextRun
+import com.example.ui.components.FootnotePopupDialog
 import com.example.ui.components.HighlightNoteDialog
 import com.example.ui.components.ReaderControlsSheet
 import com.example.ui.components.ReaderIndexAndNotesSheet
+import com.example.ui.components.TextSelectionActionSheet
 import com.example.ui.theme.EbGaramondFontFamily
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LexendFontFamily
@@ -228,7 +238,8 @@ fun ReaderScreen(
     var showIndexSheet by remember { mutableStateOf(false) }
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var pendingHighlightTarget by remember { mutableStateOf<Triple<Int, Int, String>?>(null) }
+    var pendingSelectionTarget by remember { mutableStateOf<SelectionTarget?>(null) }
+    var activeFootnotePopup by remember { mutableStateOf<FootnotePopupState?>(null) }
     var editingHighlight by remember { mutableStateOf<HighlightEntity?>(null) }
     var brightnessToast by remember { mutableStateOf<Float?>(null) }
     var presetToast by remember { mutableStateOf<String?>(null) }
@@ -239,18 +250,50 @@ fun ReaderScreen(
     var pagedScrollFraction by remember(bookId) { mutableFloatStateOf(0f) }
     var currentPagedPageNumber by remember(bookId) { mutableIntStateOf(1) }
     var currentPagedTotalPages by remember(bookId) { mutableIntStateOf(1) }
+    var currentPagedEndPageNumber by remember(bookId) { mutableIntStateOf(1) }
     var lastActiveParagraph by remember(bookId) { mutableIntStateOf(0) }
     var onStepForward by remember(bookId) { mutableStateOf<() -> Unit>({ readerViewModel.nextUnit() }) }
     var onStepBackward by remember(bookId) { mutableStateOf<() -> Unit>({ readerViewModel.previousUnit() }) }
+    val navigationHistory = remember(bookId) { mutableStateListOf<ReadingLocation>() }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val view = LocalView.current
     val density = LocalDensity.current
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
     var clockText by remember { mutableStateOf("") }
+
+    fun currentLocationLabel(): String = when (val st = contentState) {
+        is ReaderContentState.Reflowable -> st.chapters.getOrNull(currentUnit)?.title?.take(22) ?: "Ch ${currentUnit + 1}"
+        is ReaderContentState.FixedPage -> "Pg ${currentUnit + 1}"
+        else -> "Pos ${currentUnit + 1}"
+    }
+
+    fun pushHistoryAndJump(targetUnit: Int, targetParagraph: Int = 0) {
+        val clampedUnit = when (val st = contentState) {
+            is ReaderContentState.Reflowable -> targetUnit.coerceIn(0, (st.chapters.size - 1).coerceAtLeast(0))
+            is ReaderContentState.FixedPage -> targetUnit.coerceIn(0, (st.pageCount - 1).coerceAtLeast(0))
+            else -> targetUnit.coerceAtLeast(0)
+        }
+        if (clampedUnit != currentUnit || abs(targetParagraph - lastActiveParagraph) > 2) {
+            navigationHistory.add(ReadingLocation(currentUnit, lastActiveParagraph, currentLocationLabel()))
+            if (navigationHistory.size > 20) navigationHistory.removeAt(0)
+        }
+        pendingTargetParagraph = targetParagraph.coerceAtLeast(0)
+        readerViewModel.selectChapter(clampedUnit)
+        if (contentState is ReaderContentState.Reflowable &&
+            prefs.readingMode == ReaderReadingMode.SCROLL &&
+            clampedUnit == currentUnit
+        ) {
+            pendingTargetParagraph = null
+            coroutineScope.launch {
+                listState.scrollToItem(targetParagraph.coerceAtLeast(0))
+            }
+        }
+    }
 
     val exportNotesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/markdown")
@@ -595,20 +638,54 @@ fun ReaderScreen(
                     val boxMaxWidthPx = constraints.maxWidth
                     val boxMaxHeightPx = constraints.maxHeight
                     val textMeasurer = rememberTextMeasurer(cacheSize = 64)
+                    val anchorMap = remember(state.chapters) {
+                        buildChapterAnchorMap(state.chapters)
+                    }
+                    val handleInternalLinkTap: (String, Int) -> Unit = { rawTarget, sourceChIdx ->
+                        val resolved = resolveInternalLinkTarget(rawTarget, sourceChIdx, state.chapters, anchorMap)
+                        if (resolved == null) {
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar("Link target not found in book.")
+                            }
+                        } else {
+                            val (tCh, tPara) = resolved
+                            val targetChapter = state.chapters.getOrNull(tCh)
+                            val targetBlockText = targetChapter?.blocks?.getOrNull(tPara)?.text.orEmpty()
+                            val lower = rawTarget.lowercase()
+                            val looksLikeFootnote = (lower.contains("fn") || lower.contains("note") ||
+                                targetChapter?.title?.contains("note", ignoreCase = true) == true ||
+                                (tCh == sourceChIdx && tPara > (targetChapter?.blocks?.size ?: 0) / 2)) &&
+                                targetBlockText.isNotBlank() && targetBlockText.length <= 650
+                            if (looksLikeFootnote) {
+                                activeFootnotePopup = FootnotePopupState(
+                                    title = targetChapter?.title ?: "Footnote",
+                                    body = targetBlockText,
+                                    targetChapter = tCh,
+                                    targetParagraph = tPara
+                                )
+                            } else {
+                                pushHistoryAndJump(tCh, tPara)
+                            }
+                        }
+                    }
 
                     AnimatedContent(
                         targetState = currentUnit,
                         transitionSpec = {
-                            when (prefs.pageAnimation) {
-                                PageAnimation.NONE -> fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                                PageAnimation.FADE -> fadeIn(tween(220)) togetherWith fadeOut(tween(180))
-                                PageAnimation.SLIDE -> {
-                                    if (targetState >= initialState) {
-                                        (slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(200))) togetherWith
-                                            (slideOutHorizontally(tween(200)) { -it / 4 } + fadeOut(tween(160)))
-                                    } else {
-                                        (slideInHorizontally(tween(240)) { -it / 4 } + fadeIn(tween(200))) togetherWith
-                                            (slideOutHorizontally(tween(200)) { it / 4 } + fadeOut(tween(160)))
+                            if (prefs.eInkMode) {
+                                fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                            } else {
+                                when (prefs.pageAnimation) {
+                                    PageAnimation.NONE -> fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                                    PageAnimation.FADE -> fadeIn(tween(220)) togetherWith fadeOut(tween(180))
+                                    PageAnimation.SLIDE -> {
+                                        if (targetState >= initialState) {
+                                            (slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(200))) togetherWith
+                                                (slideOutHorizontally(tween(200)) { -it / 4 } + fadeOut(tween(160)))
+                                        } else {
+                                            (slideInHorizontally(tween(240)) { -it / 4 } + fadeIn(tween(200))) togetherWith
+                                                (slideOutHorizontally(tween(200)) { it / 4 } + fadeOut(tween(160)))
+                                        }
                                     }
                                 }
                             }
@@ -687,16 +764,31 @@ fun ReaderScreen(
                             }
                         }
 
+                        val linkColor = if (prefs.eInkMode) inkColor else MaterialTheme.colorScheme.secondary
+
                         Box(modifier = Modifier.fillMaxSize()) {
                             if (prefs.readingMode == ReaderReadingMode.PAGED) {
+                                val twoPageThresholdPx = with(density) { 600.dp.roundToPx() }
+                                val isTwoPageSpread = prefs.twoPageSpreadInLandscape && boxMaxWidthPx >= twoPageThresholdPx
+                                val spreadMaxColPx = with(density) { 1200.dp.roundToPx() }
+                                val spreadGutterDp = if (isTwoPageSpread) 28.dp else 0.dp
+                                val spreadGutterPx = with(density) { spreadGutterDp.roundToPx() }
                                 val maxColPx = with(density) { prefs.maxColumnWidthDp.dp.roundToPx() }
                                 val horizMarginPx = with(density) { prefs.horizontalMarginDp.dp.roundToPx() }
                                 val topPadPx = with(density) { (prefs.verticalPaddingDp + 12f).dp.roundToPx() }
                                 val footerReserveDp = (if (prefs.showReaderFooter || prefs.showProgressBars) 46f else 14f) +
                                     prefs.bottomBarMarginDp + prefs.verticalPaddingDp
                                 val footerReservePx = with(density) { footerReserveDp.dp.roundToPx() }
-                                val colWidthPx = minOf(boxMaxWidthPx, maxColPx)
-                                val pageContentWidthPx = (colWidthPx - horizMarginPx * 2).coerceAtLeast(120)
+                                val colWidthPx = if (isTwoPageSpread) {
+                                    boxMaxWidthPx.coerceAtMost(spreadMaxColPx)
+                                } else {
+                                    minOf(boxMaxWidthPx, maxColPx)
+                                }
+                                val pageContentWidthPx = if (isTwoPageSpread) {
+                                    ((colWidthPx - horizMarginPx * 2 - spreadGutterPx) / 2).coerceAtLeast(120)
+                                } else {
+                                    (colWidthPx - horizMarginPx * 2).coerceAtLeast(120)
+                                }
                                 val pageContentHeightPx = (boxMaxHeightPx - topPadPx - footerReservePx).coerceAtLeast(160)
 
                                 val pages = remember(
@@ -733,6 +825,17 @@ fun ReaderScreen(
                                     )
                                 }
 
+                                val spreadCount = if (isTwoPageSpread) {
+                                    ((pages.size + 1) / 2).coerceAtLeast(1)
+                                } else {
+                                    pages.size.coerceAtLeast(1)
+                                }
+                                fun pageToSlot(pageIdx: Int): Int = if (isTwoPageSpread) {
+                                    (pageIdx / 2).coerceIn(0, spreadCount - 1)
+                                } else {
+                                    pageIdx.coerceIn(0, spreadCount - 1)
+                                }
+
                                 val initialPage = remember(targetUnit, pages.size) {
                                     when {
                                         pendingTargetParagraph != null -> findPageForParagraph(pages, pendingTargetParagraph!!)
@@ -747,25 +850,25 @@ fun ReaderScreen(
                                     }.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
                                 }
 
-                                val pagerState = rememberPagerState(initialPage = initialPage) {
-                                    pages.size.coerceAtLeast(1)
+                                val pagerState = rememberPagerState(initialPage = pageToSlot(initialPage)) {
+                                    spreadCount
                                 }
 
                                 if (targetUnit == currentUnit) {
-                                    LaunchedEffect(pages, pendingTargetParagraph, pendingJumpToLastPage, restoredInitialScroll) {
+                                    LaunchedEffect(pages, isTwoPageSpread, pendingTargetParagraph, pendingJumpToLastPage, restoredInitialScroll) {
                                         val targetPara = pendingTargetParagraph
                                         when {
                                             targetPara != null -> {
                                                 pendingTargetParagraph = null
                                                 restoredInitialScroll = true
                                                 previousUnit = currentUnit
-                                                pagerState.scrollToPage(findPageForParagraph(pages, targetPara))
+                                                pagerState.scrollToPage(pageToSlot(findPageForParagraph(pages, targetPara)))
                                             }
                                             pendingJumpToLastPage -> {
                                                 pendingJumpToLastPage = false
                                                 restoredInitialScroll = true
                                                 previousUnit = currentUnit
-                                                pagerState.scrollToPage(pages.lastIndex.coerceAtLeast(0))
+                                                pagerState.scrollToPage(spreadCount - 1)
                                             }
                                             !restoredInitialScroll && book != null -> {
                                                 restoredInitialScroll = true
@@ -773,7 +876,7 @@ fun ReaderScreen(
                                                 val frac = book?.scrollFraction ?: 0f
                                                 val p = (frac * (pages.size - 1).coerceAtLeast(0)).roundToInt()
                                                     .coerceIn(0, (pages.size - 1).coerceAtLeast(0))
-                                                pagerState.scrollToPage(p)
+                                                pagerState.scrollToPage(pageToSlot(p))
                                             }
                                             previousUnit != -1 && previousUnit != currentUnit -> {
                                                 previousUnit = currentUnit
@@ -782,14 +885,22 @@ fun ReaderScreen(
                                         }
                                     }
 
-                                    LaunchedEffect(pagerState.currentPage, pages) {
-                                        val maxIdx = (pages.size - 1).coerceAtLeast(1)
-                                        pagedScrollFraction = if (pages.size <= 1) 0f else {
-                                            (pagerState.currentPage.toFloat() / maxIdx).coerceIn(0f, 1f)
+                                    LaunchedEffect(pagerState.currentPage, pages, isTwoPageSpread) {
+                                        val slot = pagerState.currentPage
+                                        val maxSlotIdx = (spreadCount - 1).coerceAtLeast(1)
+                                        pagedScrollFraction = if (spreadCount <= 1) 0f else {
+                                            (slot.toFloat() / maxSlotIdx).coerceIn(0f, 1f)
                                         }
-                                        currentPagedPageNumber = pagerState.currentPage + 1
+                                        val firstPageIdx = if (isTwoPageSpread) slot * 2 else slot
+                                        val endPageIdx = if (isTwoPageSpread) {
+                                            (firstPageIdx + 1).coerceAtMost(pages.lastIndex)
+                                        } else {
+                                            firstPageIdx
+                                        }
+                                        currentPagedPageNumber = (firstPageIdx + 1).coerceIn(1, pages.size.coerceAtLeast(1))
+                                        currentPagedEndPageNumber = (endPageIdx + 1).coerceIn(currentPagedPageNumber, pages.size.coerceAtLeast(1))
                                         currentPagedTotalPages = pages.size.coerceAtLeast(1)
-                                        lastActiveParagraph = pages.getOrNull(pagerState.currentPage)?.firstParagraphIndex ?: 0
+                                        lastActiveParagraph = pages.getOrNull(firstPageIdx)?.firstParagraphIndex ?: 0
                                         readerViewModel.recordUserReadingActivity()
                                     }
 
@@ -799,23 +910,31 @@ fun ReaderScreen(
                                         }
                                     }
 
-                                    LaunchedEffect(ttsState.currentParagraphIndex, ttsState.isSpeaking, pages) {
+                                    LaunchedEffect(ttsState.currentParagraphIndex, ttsState.isSpeaking, pages, isTwoPageSpread, prefs.eInkMode) {
                                         val idx = ttsState.currentParagraphIndex
                                         if (ttsState.isSpeaking && idx >= 0) {
-                                            val targetPg = findPageForParagraph(pages, idx)
-                                            if (targetPg != pagerState.currentPage) {
-                                                pagerState.animateScrollToPage(targetPg)
+                                            val targetSlot = pageToSlot(findPageForParagraph(pages, idx))
+                                            if (targetSlot != pagerState.currentPage) {
+                                                if (prefs.eInkMode) {
+                                                    pagerState.scrollToPage(targetSlot)
+                                                } else {
+                                                    pagerState.animateScrollToPage(targetSlot)
+                                                }
                                             }
                                         }
                                     }
 
-                                    LaunchedEffect(pagerState, pages.size, currentUnit, state.chapters.size) {
+                                    LaunchedEffect(pagerState, spreadCount, currentUnit, state.chapters.size, prefs.eInkMode) {
                                         onStepForward = {
                                             readerViewModel.recordUserReadingActivity()
-                                            val page = pagerState.currentPage
-                                            if (page < pages.lastIndex) {
+                                            val slot = pagerState.currentPage
+                                            if (slot < spreadCount - 1) {
                                                 coroutineScope.launch {
-                                                    pagerState.animateScrollToPage(page + 1)
+                                                    if (prefs.eInkMode) {
+                                                        pagerState.scrollToPage(slot + 1)
+                                                    } else {
+                                                        pagerState.animateScrollToPage(slot + 1)
+                                                    }
                                                 }
                                             } else {
                                                 readerViewModel.nextUnit()
@@ -823,10 +942,14 @@ fun ReaderScreen(
                                         }
                                         onStepBackward = {
                                             readerViewModel.recordUserReadingActivity()
-                                            val page = pagerState.currentPage
-                                            if (page > 0) {
+                                            val slot = pagerState.currentPage
+                                            if (slot > 0) {
                                                 coroutineScope.launch {
-                                                    pagerState.animateScrollToPage(page - 1)
+                                                    if (prefs.eInkMode) {
+                                                        pagerState.scrollToPage(slot - 1)
+                                                    } else {
+                                                        pagerState.animateScrollToPage(slot - 1)
+                                                    }
                                                 }
                                             } else if (currentUnit > 0) {
                                                 pendingJumpToLastPage = true
@@ -841,7 +964,7 @@ fun ReaderScreen(
                                 var edgeOverswipeAccum by remember(targetUnit) { mutableFloatStateOf(0f) }
                                 val boundaryNestedScroll = remember(
                                     targetUnit,
-                                    pages.size,
+                                    spreadCount,
                                     reverseLayout,
                                     state.chapters.size
                                 ) {
@@ -853,10 +976,10 @@ fun ReaderScreen(
                                         ): Offset {
                                             if (source == NestedScrollSource.UserInput && available.x != 0f) {
                                                 val forwardDelta = if (reverseLayout) available.x else -available.x
-                                                val atLastPage = pagerState.currentPage >= pages.lastIndex
-                                                val atFirstPage = pagerState.currentPage <= 0
-                                                if ((atLastPage && forwardDelta > 0f && targetUnit < state.chapters.lastIndex) ||
-                                                    (atFirstPage && forwardDelta < 0f && targetUnit > 0)
+                                                val atLastSlot = pagerState.currentPage >= spreadCount - 1
+                                                val atFirstSlot = pagerState.currentPage <= 0
+                                                if ((atLastSlot && forwardDelta > 0f && targetUnit < state.chapters.lastIndex) ||
+                                                    (atFirstSlot && forwardDelta < 0f && targetUnit > 0)
                                                 ) {
                                                     edgeOverswipeAccum += forwardDelta
                                                 }
@@ -868,7 +991,7 @@ fun ReaderScreen(
                                             val accum = edgeOverswipeAccum
                                             edgeOverswipeAccum = 0f
                                             if (accum >= edgeSwipeThresholdPx &&
-                                                pagerState.currentPage >= pages.lastIndex &&
+                                                pagerState.currentPage >= spreadCount - 1 &&
                                                 targetUnit < state.chapters.lastIndex
                                             ) {
                                                 readerViewModel.recordUserReadingActivity()
@@ -894,92 +1017,108 @@ fun ReaderScreen(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .nestedScroll(boundaryNestedScroll)
-                                ) { pageIdx ->
-                                    val chapterPage = pages.getOrNull(pageIdx)
+                                ) { slotIdx ->
                                     Box(modifier = Modifier.fillMaxSize()) {
-                                        Column(
-                                            verticalArrangement = Arrangement.spacedBy(prefs.paragraphSpacingDp.dp),
-                                            modifier = Modifier
-                                                .widthIn(max = prefs.maxColumnWidthDp.dp)
-                                                .align(Alignment.TopCenter)
-                                                .fillMaxHeight()
-                                                .padding(
-                                                    start = prefs.horizontalMarginDp.dp,
-                                                    end = prefs.horizontalMarginDp.dp,
-                                                    top = prefs.verticalPaddingDp.dp + 12.dp,
-                                                    bottom = footerReserveDp.dp
+                                        if (isTwoPageSpread) {
+                                            val leftPage = pages.getOrNull(slotIdx * 2)
+                                            val rightPage = pages.getOrNull(slotIdx * 2 + 1)
+                                            Row(
+                                                modifier = Modifier
+                                                    .widthIn(max = 1200.dp)
+                                                    .align(Alignment.TopCenter)
+                                                    .fillMaxHeight()
+                                                    .padding(
+                                                        start = prefs.horizontalMarginDp.dp,
+                                                        end = prefs.horizontalMarginDp.dp,
+                                                        top = prefs.verticalPaddingDp.dp + 12.dp,
+                                                        bottom = footerReserveDp.dp
+                                                    )
+                                            ) {
+                                                PageSlicesColumn(
+                                                    chapterPage = leftPage,
+                                                    chapterIndex = chapter.index,
+                                                    chapterHighlightsByPara = chapterHighlightsByPara,
+                                                    ttsState = ttsState,
+                                                    prefs = prefs,
+                                                    fontFamily = readerFontFamily,
+                                                    inkColor = inkColor,
+                                                    linkColor = linkColor,
+                                                    imgColorFilter = imgColorFilter,
+                                                    containerRootPos = containerRootPos,
+                                                    onTapRootOffset = handleReflowableTap,
+                                                    onLinkTap = { link -> handleInternalLinkTap(link, chapter.index) },
+                                                    onLongPressChar = { pIdx, text, charIdx ->
+                                                        pendingSelectionTarget = SelectionTarget(chapter.index, pIdx, text, charIdx)
+                                                    },
+                                                    onEditHighlight = { editingHighlight = it },
+                                                    doubleTapActionFor = doubleTapActionFor,
+                                                    modifier = Modifier.weight(1f).fillMaxHeight()
                                                 )
-                                                .drawWithContent {
-                                                    drawContent()
-                                                    if (prefs.perceptionExpander) {
-                                                        val xLeft = size.width * 0.14f
-                                                        val xRight = size.width * 0.86f
-                                                        val guideColor = inkColor.copy(alpha = 0.16f)
-                                                        val strokePx = 1.2.dp.toPx()
-                                                        drawLine(guideColor, Offset(xLeft, 0f), Offset(xLeft, size.height), strokeWidth = strokePx)
-                                                        drawLine(guideColor, Offset(xRight, 0f), Offset(xRight, size.height), strokeWidth = strokePx)
-                                                    }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(28.dp)
+                                                        .fillMaxHeight(),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .width(1.dp)
+                                                            .fillMaxHeight()
+                                                            .background(inkColor.copy(alpha = 0.12f))
+                                                    )
                                                 }
-                                        ) {
-                                            chapterPage?.slices?.forEach { slice ->
-                                                when (slice) {
-                                                    is PageSlice.DividerSlice -> {
-                                                        HorizontalDivider(
-                                                            color = inkColor.copy(alpha = 0.22f),
-                                                            modifier = Modifier.padding(vertical = 8.dp)
-                                                        )
-                                                    }
-                                                    is PageSlice.ImageSlice -> {
-                                                        ReflowableImageBlock(
-                                                            block = slice.block,
-                                                            prefs = prefs,
-                                                            inkColor = inkColor,
-                                                            imgColorFilter = imgColorFilter,
-                                                            maxHeightDp = 280
-                                                        )
-                                                    }
-                                                    is PageSlice.TextSlice -> {
-                                                        val paraHighlights = chapterHighlightsByPara[slice.paragraphIndex].orEmpty()
-                                                        val isTtsActive = ttsState.isSpeaking &&
-                                                            ttsState.currentParagraphIndex == slice.paragraphIndex
-                                                        Column {
-                                                            ReflowableBlockView(
-                                                                text = slice.block.text,
-                                                                style = slice.block.style,
-                                                                runs = slice.block.runs,
-                                                                highlights = if (prefs.enableHighlights) paraHighlights else emptyList(),
-                                                                isTtsHighlighted = isTtsActive,
-                                                                prefs = prefs,
-                                                                fontFamily = readerFontFamily,
-                                                                inkColor = inkColor,
-                                                                startChar = slice.startChar,
-                                                                endChar = slice.endChar,
-                                                                omitFirstLineIndent = slice.isContinuation,
-                                                                onTapRoot = { rootOffset ->
-                                                                    handleReflowableTap(rootOffset - containerRootPos)
-                                                                },
-                                                                onLongPress = {
-                                                                    if (prefs.enableHighlights) {
-                                                                        pendingHighlightTarget = Triple(
-                                                                            chapter.index,
-                                                                            slice.paragraphIndex,
-                                                                            slice.block.text
-                                                                        )
-                                                                    }
-                                                                },
-                                                                onDoubleTap = doubleTapActionFor(slice.paragraphIndex, slice.block)
-                                                            )
-                                                            if (prefs.enableHighlights && !slice.isContinuation) {
-                                                                HighlightMarginNotes(
-                                                                    paraHighlights = paraHighlights,
-                                                                    inkColor = inkColor,
-                                                                    onEdit = { editingHighlight = it }
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
+                                                PageSlicesColumn(
+                                                    chapterPage = rightPage,
+                                                    chapterIndex = chapter.index,
+                                                    chapterHighlightsByPara = chapterHighlightsByPara,
+                                                    ttsState = ttsState,
+                                                    prefs = prefs,
+                                                    fontFamily = readerFontFamily,
+                                                    inkColor = inkColor,
+                                                    linkColor = linkColor,
+                                                    imgColorFilter = imgColorFilter,
+                                                    containerRootPos = containerRootPos,
+                                                    onTapRootOffset = handleReflowableTap,
+                                                    onLinkTap = { link -> handleInternalLinkTap(link, chapter.index) },
+                                                    onLongPressChar = { pIdx, text, charIdx ->
+                                                        pendingSelectionTarget = SelectionTarget(chapter.index, pIdx, text, charIdx)
+                                                    },
+                                                    onEditHighlight = { editingHighlight = it },
+                                                    doubleTapActionFor = doubleTapActionFor,
+                                                    modifier = Modifier.weight(1f).fillMaxHeight()
+                                                )
                                             }
+                                        } else {
+                                            val chapterPage = pages.getOrNull(slotIdx)
+                                            PageSlicesColumn(
+                                                chapterPage = chapterPage,
+                                                chapterIndex = chapter.index,
+                                                chapterHighlightsByPara = chapterHighlightsByPara,
+                                                ttsState = ttsState,
+                                                prefs = prefs,
+                                                fontFamily = readerFontFamily,
+                                                inkColor = inkColor,
+                                                linkColor = linkColor,
+                                                imgColorFilter = imgColorFilter,
+                                                containerRootPos = containerRootPos,
+                                                onTapRootOffset = handleReflowableTap,
+                                                onLinkTap = { link -> handleInternalLinkTap(link, chapter.index) },
+                                                onLongPressChar = { pIdx, text, charIdx ->
+                                                    pendingSelectionTarget = SelectionTarget(chapter.index, pIdx, text, charIdx)
+                                                },
+                                                onEditHighlight = { editingHighlight = it },
+                                                doubleTapActionFor = doubleTapActionFor,
+                                                modifier = Modifier
+                                                    .widthIn(max = prefs.maxColumnWidthDp.dp)
+                                                    .align(Alignment.TopCenter)
+                                                    .fillMaxHeight()
+                                                    .padding(
+                                                        start = prefs.horizontalMarginDp.dp,
+                                                        end = prefs.horizontalMarginDp.dp,
+                                                        top = prefs.verticalPaddingDp.dp + 12.dp,
+                                                        bottom = footerReserveDp.dp
+                                                    )
+                                            )
                                         }
                                     }
                                 }
@@ -1034,13 +1173,13 @@ fun ReaderScreen(
                                                     prefs = prefs,
                                                     fontFamily = readerFontFamily,
                                                     inkColor = inkColor,
+                                                    linkColor = linkColor,
                                                     onTapRoot = { rootOffset ->
                                                         handleReflowableTap(rootOffset - containerRootPos)
                                                     },
-                                                    onLongPress = {
-                                                        if (prefs.enableHighlights) {
-                                                            pendingHighlightTarget = Triple(chapter.index, pIdx, block.text)
-                                                        }
+                                                    onLinkTap = { link -> handleInternalLinkTap(link, chapter.index) },
+                                                    onLongPress = { charIdx ->
+                                                        pendingSelectionTarget = SelectionTarget(chapter.index, pIdx, block.text, charIdx)
                                                     },
                                                     onDoubleTap = doubleTapActionFor(pIdx, block)
                                                 )
@@ -1118,7 +1257,11 @@ fun ReaderScreen(
                                             Spacer(Modifier.width(12.dp))
                                             val rightMeta = buildList {
                                                 if (prefs.readingMode == ReaderReadingMode.PAGED) {
-                                                    add("Pg $currentPagedPageNumber/$currentPagedTotalPages")
+                                                    if (currentPagedEndPageNumber > currentPagedPageNumber) {
+                                                        add("Pg $currentPagedPageNumber–$currentPagedEndPageNumber/$currentPagedTotalPages")
+                                                    } else {
+                                                        add("Pg $currentPagedPageNumber/$currentPagedTotalPages")
+                                                    }
                                                 }
                                                 if (prefs.showEtaInReader && chapterWords > 40) add("~${minsRemaining}m")
                                                 when (prefs.progressDisplayMode) {
@@ -1280,14 +1423,67 @@ fun ReaderScreen(
             }
         }
 
+        if (navigationHistory.isNotEmpty()) {
+            val prevLoc = navigationHistory.last()
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                tonalElevation = 4.dp,
+                shadowElevation = 4.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
+                    .padding(
+                        start = 16.dp,
+                        bottom = if (showOverlay) 128.dp else (36f + prefs.bottomBarMarginDp).dp
+                    )
+                    .testTag("history_back_chip")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable {
+                            val pop = navigationHistory.removeAt(navigationHistory.lastIndex)
+                            pendingTargetParagraph = pop.paragraphIndex
+                            readerViewModel.selectChapter(pop.unitIndex)
+                            if (contentState is ReaderContentState.Reflowable &&
+                                prefs.readingMode == ReaderReadingMode.SCROLL &&
+                                pop.unitIndex == currentUnit
+                            ) {
+                                pendingTargetParagraph = null
+                                coroutineScope.launch {
+                                    listState.scrollToItem(pop.paragraphIndex.coerceAtLeast(0))
+                                }
+                            }
+                        }
+                        .padding(start = 14.dp, end = 6.dp)
+                ) {
+                    Text(
+                        text = "← Back to ${prevLoc.label}",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 200.dp)
+                    )
+                    IconButton(
+                        onClick = { navigationHistory.clear() },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Dismiss history", modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+
         AnimatedVisibility(
             visible = ttsState.isSpeaking,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = if (prefs.eInkMode) EnterTransition.None else fadeIn(),
+            exit = if (prefs.eInkMode) ExitTransition.None else fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = if (showOverlay) 120.dp else 36.dp, start = 16.dp, end = 16.dp)
+                .padding(bottom = if (showOverlay) 126.dp else 36.dp, start = 16.dp, end = 16.dp)
         ) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -1320,8 +1516,8 @@ fun ReaderScreen(
 
         AnimatedVisibility(
             visible = showOverlay,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = if (prefs.eInkMode) EnterTransition.None else fadeIn(),
+            exit = if (prefs.eInkMode) ExitTransition.None else fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
             val topSwipeThresholdPx = with(density) { 48.dp.toPx() }
@@ -1440,13 +1636,7 @@ fun ReaderScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable {
-                                                pendingTargetParagraph = match.paragraphIndex
-                                                readerViewModel.selectChapter(match.chapterIndex)
-                                                if (prefs.readingMode == ReaderReadingMode.SCROLL) {
-                                                    coroutineScope.launch {
-                                                        listState.scrollToItem(match.paragraphIndex)
-                                                    }
-                                                }
+                                                pushHistoryAndJump(match.chapterIndex, match.paragraphIndex)
                                                 showSearchBar = false
                                                 showOverlay = false
                                             }
@@ -1466,8 +1656,8 @@ fun ReaderScreen(
 
         AnimatedVisibility(
             visible = showOverlay,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = if (prefs.eInkMode) EnterTransition.None else fadeIn(),
+            exit = if (prefs.eInkMode) ExitTransition.None else fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             Surface(
@@ -1481,17 +1671,58 @@ fun ReaderScreen(
                     else -> 1
                 }.coerceAtLeast(1)
 
+                var scrubbingUnit by remember(currentUnit) { mutableStateOf<Int?>(null) }
+                var scrubOrigin by remember { mutableStateOf<ReadingLocation?>(null) }
+                val previewUnit = (scrubbingUnit ?: currentUnit).coerceIn(0, totalUnits - 1)
+                val previewPct = if (totalUnits <= 1) 100 else (((previewUnit + 1).toFloat() / totalUnits) * 100f).roundToInt()
+                val previewLabel = when (val st = contentState) {
+                    is ReaderContentState.Reflowable -> {
+                        val title = st.chapters.getOrNull(previewUnit)?.title ?: "Chapter ${previewUnit + 1}"
+                        "$title • $previewPct% (${previewUnit + 1}/$totalUnits)"
+                    }
+                    is ReaderContentState.FixedPage -> "Page ${previewUnit + 1} / $totalUnits • $previewPct%"
+                    else -> ""
+                }
+
                 Column(modifier = Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
                     if (totalUnits > 1) {
+                        if (previewLabel.isNotBlank()) {
+                            Text(
+                                text = previewLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 2.dp)
+                            )
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = { readerViewModel.previousUnit() }) {
                                 Icon(Icons.AutoMirrored.Outlined.NavigateBefore, contentDescription = "Previous")
                             }
                             Slider(
-                                value = currentUnit.toFloat(),
-                                onValueChange = { readerViewModel.selectChapter(it.roundToInt()) },
+                                value = previewUnit.toFloat(),
+                                onValueChange = {
+                                    if (scrubOrigin == null) {
+                                        scrubOrigin = ReadingLocation(currentUnit, lastActiveParagraph, currentLocationLabel())
+                                    }
+                                    scrubbingUnit = it.roundToInt().coerceIn(0, totalUnits - 1)
+                                },
+                                onValueChangeFinished = {
+                                    val target = scrubbingUnit
+                                    val origin = scrubOrigin
+                                    scrubbingUnit = null
+                                    scrubOrigin = null
+                                    if (target != null && target != origin?.unitIndex) {
+                                        if (origin != null) {
+                                            navigationHistory.add(origin)
+                                            if (navigationHistory.size > 20) navigationHistory.removeAt(0)
+                                        }
+                                        readerViewModel.selectChapter(target)
+                                    }
+                                },
                                 valueRange = 0f..(totalUnits - 1).toFloat(),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).testTag("reader_scrubber_slider")
                             )
                             IconButton(onClick = { readerViewModel.nextUnit() }) {
                                 Icon(Icons.AutoMirrored.Outlined.NavigateNext, contentDescription = "Next")
@@ -1524,7 +1755,7 @@ fun ReaderScreen(
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
         )
 
-        if (prefs.warmthTint > 0.01f) {
+        if (!prefs.eInkMode && prefs.warmthTint > 0.01f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1555,7 +1786,7 @@ fun ReaderScreen(
             bookmarks = bookmarks,
             highlights = highlights,
             onDismiss = { showIndexSheet = false },
-            onJumpToUnit = { readerViewModel.selectChapter(it) },
+            onJumpToUnit = { target -> pushHistoryAndJump(target, 0) },
             onDeleteBookmark = { readerViewModel.deleteBookmark(it) },
             onDeleteHighlight = { readerViewModel.deleteHighlight(it) },
             onExportNotesMarkdown = {
@@ -1565,14 +1796,53 @@ fun ReaderScreen(
         )
     }
 
-    pendingHighlightTarget?.let { (chIdx, pIdx, quote) ->
-        HighlightNoteDialog(
-            quotePreview = quote,
-            onDismiss = { pendingHighlightTarget = null },
-            onSave = { note, color ->
-                readerViewModel.addHighlight(chIdx, pIdx, quote, note, color)
-                pendingHighlightTarget = null
+    pendingSelectionTarget?.let { target ->
+        TextSelectionActionSheet(
+            fullText = target.fullText,
+            initialTapCharOffset = target.initialCharOffset,
+            enableHighlights = prefs.enableHighlights,
+            enableTts = prefs.enableTts && contentState is ReaderContentState.Reflowable,
+            onDismiss = { pendingSelectionTarget = null },
+            onCopy = { selected ->
+                clipboardManager.setText(AnnotatedString(selected))
+                coroutineScope.launch { snackbarHostState.showSnackbar("Copied to clipboard") }
+            },
+            onLookupTranslate = { selected ->
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, selected)
+                }
+                val chooser = Intent.createChooser(sendIntent, "Look up or translate")
+                runCatching { context.startActivity(chooser) }.onFailure {
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar("No translator or dictionary app available.")
+                    }
+                }
+            },
+            onSpeak = { selected ->
+                readerViewModel.ttsManager.updateVoiceParams(prefs.ttsRate, prefs.ttsPitch)
+                readerViewModel.ttsManager.startReading(listOf(selected), 0)
+            },
+            onSaveHighlight = { selected, sOff, eOff, note, color ->
+                readerViewModel.addHighlight(
+                    chapterIndex = target.chapterIndex,
+                    paragraphIndex = target.paragraphIndex,
+                    quoteText = selected,
+                    noteText = note,
+                    color = color,
+                    startOffset = sOff,
+                    endOffset = eOff
+                )
             }
+        )
+    }
+
+    activeFootnotePopup?.let { popup ->
+        FootnotePopupDialog(
+            title = popup.title,
+            footnoteText = popup.body,
+            onDismiss = { activeFootnotePopup = null },
+            onJumpToLocation = { pushHistoryAndJump(popup.targetChapter, popup.targetParagraph) }
         )
     }
 
@@ -1679,6 +1949,97 @@ private fun HighlightMarginNotes(
 }
 
 @Composable
+private fun PageSlicesColumn(
+    chapterPage: ChapterPage?,
+    chapterIndex: Int,
+    chapterHighlightsByPara: Map<Int, List<HighlightEntity>>,
+    ttsState: com.example.engine.TtsState,
+    prefs: ReaderPreferences,
+    fontFamily: FontFamily,
+    inkColor: Color,
+    linkColor: Color,
+    imgColorFilter: ColorFilter?,
+    containerRootPos: Offset,
+    onTapRootOffset: (Offset) -> Unit,
+    onLinkTap: (String) -> Unit,
+    onLongPressChar: (paragraphIndex: Int, fullText: String, charOffset: Int) -> Unit,
+    onEditHighlight: (HighlightEntity) -> Unit,
+    doubleTapActionFor: (Int, ParagraphBlock) -> (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(prefs.paragraphSpacingDp.dp),
+        modifier = modifier.drawWithContent {
+            drawContent()
+            if (prefs.perceptionExpander) {
+                val xLeft = size.width * 0.14f
+                val xRight = size.width * 0.86f
+                val guideColor = inkColor.copy(alpha = 0.16f)
+                val strokePx = 1.2.dp.toPx()
+                drawLine(guideColor, Offset(xLeft, 0f), Offset(xLeft, size.height), strokeWidth = strokePx)
+                drawLine(guideColor, Offset(xRight, 0f), Offset(xRight, size.height), strokeWidth = strokePx)
+            }
+        }
+    ) {
+        chapterPage?.slices?.forEach { slice ->
+            when (slice) {
+                is PageSlice.DividerSlice -> {
+                    HorizontalDivider(
+                        color = inkColor.copy(alpha = 0.22f),
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                }
+                is PageSlice.ImageSlice -> {
+                    ReflowableImageBlock(
+                        block = slice.block,
+                        prefs = prefs,
+                        inkColor = inkColor,
+                        imgColorFilter = imgColorFilter,
+                        maxHeightDp = 280
+                    )
+                }
+                is PageSlice.TextSlice -> {
+                    val paraHighlights = chapterHighlightsByPara[slice.paragraphIndex].orEmpty()
+                    val isTtsActive = ttsState.isSpeaking &&
+                        ttsState.currentParagraphIndex == slice.paragraphIndex
+                    Column {
+                        ReflowableBlockView(
+                            text = slice.block.text,
+                            style = slice.block.style,
+                            runs = slice.block.runs,
+                            highlights = if (prefs.enableHighlights) paraHighlights else emptyList(),
+                            isTtsHighlighted = isTtsActive,
+                            prefs = prefs,
+                            fontFamily = fontFamily,
+                            inkColor = inkColor,
+                            linkColor = linkColor,
+                            startChar = slice.startChar,
+                            endChar = slice.endChar,
+                            omitFirstLineIndent = slice.isContinuation,
+                            onTapRoot = { rootOffset ->
+                                onTapRootOffset(rootOffset - containerRootPos)
+                            },
+                            onLinkTap = onLinkTap,
+                            onLongPress = { charIdx ->
+                                onLongPressChar(slice.paragraphIndex, slice.block.text, charIdx)
+                            },
+                            onDoubleTap = doubleTapActionFor(slice.paragraphIndex, slice.block)
+                        )
+                        if (prefs.enableHighlights && !slice.isContinuation) {
+                            HighlightMarginNotes(
+                                paraHighlights = paraHighlights,
+                                inkColor = inkColor,
+                                onEdit = onEditHighlight
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ReflowableBlockView(
     text: String,
     style: BlockStyle,
@@ -1688,11 +2049,13 @@ private fun ReflowableBlockView(
     prefs: ReaderPreferences,
     fontFamily: FontFamily,
     inkColor: Color,
+    linkColor: Color,
     startChar: Int = 0,
     endChar: Int = text.length,
     omitFirstLineIndent: Boolean = false,
     onTapRoot: (Offset) -> Unit,
-    onLongPress: () -> Unit,
+    onLinkTap: (String) -> Unit,
+    onLongPress: (Int) -> Unit,
     onDoubleTap: (() -> Unit)? = null
 ) {
     if (style == BlockStyle.DIVIDER) {
@@ -1709,6 +2072,7 @@ private fun ReflowableBlockView(
         prefs.bionicReading,
         prefs.readerFontWeight,
         inkColor,
+        linkColor,
         startChar,
         endChar
     ) {
@@ -1721,7 +2085,8 @@ private fun ReflowableBlockView(
             prefs = prefs,
             inkColor = inkColor,
             startChar = startChar,
-            endChar = endChar
+            endChar = endChar,
+            linkColor = linkColor
         )
     }
 
@@ -1746,14 +2111,34 @@ private fun ReflowableBlockView(
     }
 
     var blockRootPos by remember { mutableStateOf(Offset.Zero) }
+    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val hasLinks = remember(runs) { runs.any { !it.linkTarget.isNullOrBlank() } }
+
     Box(
         modifier = containerModifier
             .clip(RoundedCornerShape(6.dp))
             .onGloballyPositioned { blockRootPos = it.positionInRoot() }
-            .pointerInput(onLongPress, onDoubleTap, onTapRoot) {
+            .pointerInput(onLongPress, onDoubleTap, onTapRoot, hasLinks, runs, startChar) {
                 detectTapGestures(
-                    onTap = { local -> onTapRoot(blockRootPos + local) },
-                    onLongPress = { onLongPress() },
+                    onTap = { local ->
+                        val linkTarget = if (hasLinks) {
+                            val layoutOffset = textLayoutResult?.getOffsetForPosition(local)
+                            if (layoutOffset != null) {
+                                val fullIdx = (startChar + layoutOffset).coerceIn(0, text.length)
+                                runs.firstOrNull { !it.linkTarget.isNullOrBlank() && fullIdx in it.start until it.end }?.linkTarget
+                            } else null
+                        } else null
+                        if (linkTarget != null) {
+                            onLinkTap(linkTarget)
+                        } else {
+                            onTapRoot(blockRootPos + local)
+                        }
+                    },
+                    onLongPress = { local ->
+                        val layoutOffset = textLayoutResult?.getOffsetForPosition(local) ?: 0
+                        val fullIdx = (startChar + layoutOffset).coerceIn(0, text.length)
+                        onLongPress(fullIdx)
+                    },
                     onDoubleTap = onDoubleTap?.let { fn -> { fn() } }
                 )
             }
@@ -1761,6 +2146,7 @@ private fun ReflowableBlockView(
         Text(
             text = annotated,
             style = textStyle,
+            onTextLayout = { textLayoutResult = it },
             modifier = Modifier.fillMaxWidth()
         )
     }
@@ -1890,7 +2276,88 @@ private fun FixedPageCanvas(
     }
 }
 
+private data class SelectionTarget(
+    val chapterIndex: Int,
+    val paragraphIndex: Int,
+    val fullText: String,
+    val initialCharOffset: Int
+)
+
+private data class ReadingLocation(
+    val unitIndex: Int,
+    val paragraphIndex: Int,
+    val label: String
+)
+
+private data class FootnotePopupState(
+    val title: String,
+    val body: String,
+    val targetChapter: Int,
+    val targetParagraph: Int
+)
+
+internal fun buildChapterAnchorMap(chapters: List<BookChapter>): Map<String, Pair<Int, Int>> {
+    val map = mutableMapOf<String, Pair<Int, Int>>()
+    chapters.forEachIndexed { chIdx, ch ->
+        val normPath = ch.sourcePath.trimStart('/').lowercase()
+        val fileName = normPath.substringAfterLast('/')
+        if (normPath.isNotBlank()) {
+            map.putIfAbsent(normPath, chIdx to 0)
+            map.putIfAbsent(fileName, chIdx to 0)
+        }
+        ch.blocks.forEachIndexed { pIdx, block ->
+            block.anchorIds.forEach { rawId ->
+                val id = rawId.trim().lowercase()
+                if (id.isNotBlank()) {
+                    if (normPath.isNotBlank()) {
+                        map["$normPath#$id"] = chIdx to pIdx
+                        map["$fileName#$id"] = chIdx to pIdx
+                    }
+                    map.putIfAbsent("#$id", chIdx to pIdx)
+                    map.putIfAbsent(id, chIdx to pIdx)
+                }
+            }
+        }
+    }
+    return map
+}
+
+internal fun resolveInternalLinkTarget(
+    rawTarget: String,
+    sourceChapterIndex: Int,
+    chapters: List<BookChapter>,
+    anchorMap: Map<String, Pair<Int, Int>>
+): Pair<Int, Int>? {
+    val norm = rawTarget.trim().trimStart('/').lowercase()
+    if (norm.isBlank()) return null
+    if (norm.startsWith("#")) {
+        val srcPath = chapters.getOrNull(sourceChapterIndex)?.sourcePath?.trimStart('/')?.lowercase().orEmpty()
+        if (srcPath.isNotBlank()) {
+            anchorMap["$srcPath$norm"]?.let { return it }
+            anchorMap["${srcPath.substringAfterLast('/')}$norm"]?.let { return it }
+        }
+        return anchorMap[norm] ?: anchorMap[norm.removePrefix("#")]
+    }
+    anchorMap[norm]?.let { return it }
+    anchorMap[norm.substringAfterLast('/')]?.let { return it }
+    if ('#' in norm) {
+        val frag = "#${norm.substringAfter('#')}"
+        anchorMap[frag]?.let { return it }
+        val filePart = norm.substringBefore('#')
+        anchorMap[filePart]?.let { return it }
+        anchorMap[filePart.substringAfterLast('/')]?.let { return it }
+    }
+    return null
+}
+
 private fun resolveReaderTheme(prefs: ReaderPreferences, category: FormatCategory?): Pair<Color, Color> {
+    if (prefs.eInkMode && category != FormatCategory.COMIC) {
+        val isDark = prefs.themeMode == ReaderThemeMode.SLATE ||
+            prefs.themeMode == ReaderThemeMode.AMOLED ||
+            (prefs.themeMode == ReaderThemeMode.CUSTOM && Color(prefs.customBgHex).luminance() < 0.35f) ||
+            (category == FormatCategory.PDF && prefs.pdfDarkInvert)
+        return if (isDark) Color.Black to Color.White else Color.White to Color.Black
+    }
     if (category == FormatCategory.PDF && prefs.pdfDarkInvert) {
         return ReaderSlateBg to ReaderSlateInk
     }

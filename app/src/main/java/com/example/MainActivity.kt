@@ -300,6 +300,7 @@ fun FolioAppRoot(
                                 onOpenBook = { bookId -> navController.navigate("reader/$bookId") },
                                 onImportBooks = { importFilesLauncher.launch(BookFormat.supportedMimeTypes) },
                                 onLinkFolder = { linkFolderLauncher.launch(null) },
+                                onRescanAllFolders = { libraryViewModel.rescanAllWatchedFolders() },
                                 onSearchChange = { libraryViewModel.setSearchQuery(it) },
                                 onSelectFilter = { libraryViewModel.setFilter(it) },
                                 onClearTagFilter = { libraryViewModel.setTagFilter(null) },
@@ -308,6 +309,11 @@ fun FolioAppRoot(
                                 onSelectSortOrder = { libraryViewModel.setSortOrder(it) },
                                 onEditMetadata = { editingBook = it },
                                 onAssignShelves = { shelvingBook = it },
+                                onCreateShelf = { libraryViewModel.createShelf(it) },
+                                onBatchAddToShelves = { bookIds, shelfIds -> libraryViewModel.batchAddToShelves(bookIds, shelfIds) },
+                                onBatchSetSeries = { books, series, autoNum -> libraryViewModel.batchSetSeries(books, series, autoNum) },
+                                onBatchSetReadStatus = { books, status -> libraryViewModel.batchSetReadStatus(books, status) },
+                                onBatchDeleteBooks = { books, deleteCopy -> libraryViewModel.batchDeleteBooks(books, deleteCopy) },
                                 onRefreshBook = { libraryViewModel.reparseBook(it) },
                                 onExportNotes = { book ->
                                     pendingNotesExportBook = book

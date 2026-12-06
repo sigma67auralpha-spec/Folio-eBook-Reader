@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.model.BookWithRelations
+import com.example.data.model.ReadStatus
 import com.example.data.model.ShelfEntity
 
 @Composable
@@ -300,5 +301,215 @@ fun RemoveBookDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
+    )
+}
+
+@Composable
+fun BatchAssignShelvesDialog(
+    selectedCount: Int,
+    allShelves: List<ShelfEntity>,
+    onDismiss: () -> Unit,
+    onCreateShelf: (String) -> Unit,
+    onSave: (Set<Long>) -> Unit
+) {
+    var selectedIds by remember { mutableStateOf(setOf<Long>()) }
+    var newShelfName by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add $selectedCount Books to Shelves") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newShelfName,
+                        onValueChange = { newShelfName = it },
+                        label = { Text("New Shelf") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            if (newShelfName.isNotBlank()) {
+                                onCreateShelf(newShelfName.trim())
+                                newShelfName = ""
+                            }
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Add") }
+                }
+                if (allShelves.isEmpty()) {
+                    Text(
+                        "Create a shelf above first.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        allShelves.forEach { shelf ->
+                            val checked = shelf.id in selectedIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        selectedIds = if (checked) selectedIds - shelf.id else selectedIds + shelf.id
+                                    },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = {
+                                        selectedIds = if (checked) selectedIds - shelf.id else selectedIds + shelf.id
+                                    }
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(shelf.name, style = MaterialTheme.typography.bodyLarge)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(selectedIds) },
+                enabled = selectedIds.isNotEmpty(),
+                modifier = Modifier.testTag("batch_shelves_confirm_button")
+            ) { Text("Add") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun BatchSetSeriesDialog(
+    selectedCount: Int,
+    onDismiss: () -> Unit,
+    onSave: (seriesName: String, autoNumber: Boolean) -> Unit
+) {
+    var seriesName by remember { mutableStateOf("") }
+    var autoNumber by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Assign Series ($selectedCount Books)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = seriesName,
+                    onValueChange = { seriesName = it },
+                    label = { Text("Series Name (blank to clear)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("batch_series_input")
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { autoNumber = !autoNumber },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = autoNumber, onCheckedChange = { autoNumber = it })
+                    Spacer(Modifier.width(8.dp))
+                    Text("Auto-number volumes A–Z (#1, #2, #3…)", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(seriesName, autoNumber) },
+                modifier = Modifier.testTag("batch_series_confirm_button")
+            ) { Text("Apply") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun BatchSetStatusDialog(
+    selectedCount: Int,
+    onDismiss: () -> Unit,
+    onSelect: (ReadStatus) -> Unit
+) {
+    var chosen by remember { mutableStateOf(ReadStatus.FINISHED) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Mark Status ($selectedCount Books)") },
+        text = {
+            Column {
+                ReadStatus.entries.forEach { status ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { chosen = status },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = chosen == status, onClick = { chosen = status })
+                        Spacer(Modifier.width(8.dp))
+                        Text(status.label, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSelect(chosen) },
+                modifier = Modifier.testTag("batch_status_confirm_button")
+            ) { Text("Update") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun BatchDeleteBooksDialog(
+    selectedCount: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (deleteLocalCopy: Boolean) -> Unit
+) {
+    var deleteLocalCopy by remember { mutableStateOf(true) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Remove $selectedCount Books") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Remove all $selectedCount selected books from Folio?", style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { deleteLocalCopy = false },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(selected = !deleteLocalCopy, onClick = { deleteLocalCopy = false })
+                    Spacer(Modifier.width(6.dp))
+                    Text("Remove from library index only", style = MaterialTheme.typography.bodyMedium)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { deleteLocalCopy = true },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(selected = deleteLocalCopy, onClick = { deleteLocalCopy = true })
+                    Spacer(Modifier.width(6.dp))
+                    Text("Delete Folio's cached copies too", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(deleteLocalCopy) },
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.testTag("batch_delete_confirm_button")
+            ) { Text("Remove") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }

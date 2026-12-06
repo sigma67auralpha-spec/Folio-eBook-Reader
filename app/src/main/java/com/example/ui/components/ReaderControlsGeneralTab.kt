@@ -193,6 +193,20 @@ internal fun ReaderControlsGeneralTab(
             onCheckedChange = { v -> onUpdatePrefs { it.copy(keepScreenAwake = v) } }
         )
         ControlsToggleRow(
+            title = "Two-Page Spread (Landscape)",
+            subtitle = "Show 2 side-by-side pages on wide screens in Page-by-Page mode",
+            checked = preferences.twoPageSpreadInLandscape,
+            testTag = "sheet_two_page_spread_switch",
+            onCheckedChange = { v -> onUpdatePrefs { it.copy(twoPageSpreadInLandscape = v) } }
+        )
+        ControlsToggleRow(
+            title = "E-Ink Optimization Mode",
+            subtitle = "Instant turns, zero animations, and crisp high-contrast ink",
+            checked = preferences.eInkMode,
+            testTag = "sheet_eink_mode_switch",
+            onCheckedChange = { v -> onUpdatePrefs { it.copy(eInkMode = v) } }
+        )
+        ControlsToggleRow(
             title = "Hide Bars on Fast Scroll",
             subtitle = "Dismiss top and bottom toolbars automatically when scrolling",
             checked = preferences.hideBarsOnFastScroll,

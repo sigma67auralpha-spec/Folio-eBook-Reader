@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -53,6 +54,7 @@ data class LibraryUiState(
     val activeFilter: LibraryFilterChip = LibraryFilterChip.ALL,
     val activeTagFilter: String? = null,
     val isImporting: Boolean = false,
+    val isRefreshingFolders: Boolean = false,
     val statusMessage: String? = null
 )
 
@@ -65,11 +67,19 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val _activeFilter = MutableStateFlow(LibraryFilterChip.ALL)
     private val _activeTagFilter = MutableStateFlow<String?>(null)
     private val _isImporting = MutableStateFlow(false)
+    private val _isRefreshingFolders = MutableStateFlow(false)
     private val _statusMessage = MutableStateFlow<String?>(null)
 
     init {
         viewModelScope.launch {
             repository.ensureStarterLibraryIfEmpty()
+            val prefs = runCatching { prefsRepository.preferencesFlow.first() }.getOrNull()
+            if (prefs?.autoScanWatchedFolders == true && repository.getWatchedFoldersSnapshot().isNotEmpty()) {
+                val res = repository.rescanAllWatchedFolders()
+                if (res.added > 0) {
+                    _statusMessage.value = "Auto-imported ${res.added} new book(s) from linked folders."
+                }
+            }
         }
     }
 
@@ -122,9 +132,10 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     val uiState: StateFlow<LibraryUiState> = combine(
         computedLibraryState,
         _isImporting,
+        _isRefreshingFolders,
         _statusMessage
-    ) { base, importing, message ->
-        base.copy(isImporting = importing, statusMessage = message)
+    ) { base, importing, refreshing, message ->
+        base.copy(isImporting = importing, isRefreshingFolders = refreshing, statusMessage = message)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -221,6 +232,24 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun rescanAllWatchedFolders() {
+        viewModelScope.launch {
+            val folders = repository.getWatchedFoldersSnapshot()
+            if (folders.isEmpty()) {
+                _statusMessage.value = "Link a folder first to auto-scan books."
+                return@launch
+            }
+            _isRefreshingFolders.value = true
+            val res = repository.rescanAllWatchedFolders()
+            _isRefreshingFolders.value = false
+            _statusMessage.value = if (res.added > 0) {
+                "Synced folders: ${res.summaryMessage()}"
+            } else {
+                "All linked folders are up to date."
+            }
+        }
+    }
+
     fun removeWatchedFolder(folder: WatchedFolderEntity) {
         viewModelScope.launch { repository.removeWatchedFolder(folder) }
     }
@@ -288,6 +317,42 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.setBookShelves(bookId, shelfIds)
             _statusMessage.value = "Updated shelves"
+        }
+    }
+
+    fun batchAddToShelves(bookIds: Set<Long>, shelfIds: Set<Long>) {
+        if (bookIds.isEmpty() || shelfIds.isEmpty()) return
+        viewModelScope.launch {
+            repository.batchAddBooksToShelves(bookIds, shelfIds)
+            _statusMessage.value = "Added ${bookIds.size} book(s) to shelves"
+        }
+    }
+
+    fun batchSetSeries(books: List<BookEntity>, seriesName: String, autoNumber: Boolean) {
+        if (books.isEmpty()) return
+        viewModelScope.launch {
+            repository.batchSetSeries(books, seriesName, autoNumber)
+            _statusMessage.value = if (seriesName.isBlank()) {
+                "Cleared series on ${books.size} book(s)"
+            } else {
+                "Assigned \"${seriesName.trim()}\" to ${books.size} book(s)"
+            }
+        }
+    }
+
+    fun batchSetReadStatus(books: List<BookEntity>, status: ReadStatus) {
+        if (books.isEmpty()) return
+        viewModelScope.launch {
+            repository.batchSetReadStatus(books, status)
+            _statusMessage.value = "Marked ${books.size} book(s) as ${status.label}"
+        }
+    }
+
+    fun batchDeleteBooks(books: List<BookEntity>, deleteLocalFiles: Boolean) {
+        if (books.isEmpty()) return
+        viewModelScope.launch {
+            repository.batchDeleteBooks(books, deleteLocalFiles)
+            _statusMessage.value = "Removed ${books.size} book(s)"
         }
     }
 

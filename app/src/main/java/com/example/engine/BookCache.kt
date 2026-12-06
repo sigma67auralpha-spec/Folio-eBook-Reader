@@ -15,7 +15,7 @@ import java.io.FileOutputStream
  */
 object BookCache {
     private const val MAGIC = 0x464F4C43 // "FOLC"
-    private const val VERSION = 1
+    private const val VERSION = 2
 
     private val memoryCache = object : LruCache<String, ParsedBookContent.Reflowable>(4) {}
 
@@ -42,6 +42,7 @@ object BookCache {
                 for (c in 0 until chapterCount) {
                     val idx = dis.readInt()
                     val cTitle = dis.readUTF()
+                    val cSourcePath = dis.readUTF()
                     val blockCount = dis.readInt().coerceIn(0, 200_000)
                     val blocks = ArrayList<ParagraphBlock>(blockCount)
                     for (b in 0 until blockCount) {
@@ -49,23 +50,35 @@ object BookCache {
                         val styleOrd = dis.readByte().toInt().coerceIn(0, styles.lastIndex)
                         val hasImg = dis.readBoolean()
                         val imgPath = if (hasImg) dis.readUTF() else null
+                        val anchorCount = dis.readInt().coerceIn(0, 500)
+                        val anchorIds = if (anchorCount == 0) emptyList() else ArrayList<String>(anchorCount).apply {
+                            for (a in 0 until anchorCount) add(dis.readUTF())
+                        }
                         val runCount = dis.readInt().coerceIn(0, 5_000)
                         val runs = if (runCount == 0) emptyList() else ArrayList<TextRun>(runCount).apply {
                             for (r in 0 until runCount) {
+                                val rStart = dis.readInt()
+                                val rEnd = dis.readInt()
+                                val rBold = dis.readBoolean()
+                                val rItalic = dis.readBoolean()
+                                val rCode = dis.readBoolean()
+                                val hasLink = dis.readBoolean()
+                                val linkTarget = if (hasLink) dis.readUTF() else null
                                 add(
                                     TextRun(
-                                        start = dis.readInt(),
-                                        end = dis.readInt(),
-                                        bold = dis.readBoolean(),
-                                        italic = dis.readBoolean(),
-                                        code = dis.readBoolean()
+                                        start = rStart,
+                                        end = rEnd,
+                                        bold = rBold,
+                                        italic = rItalic,
+                                        code = rCode,
+                                        linkTarget = linkTarget
                                     )
                                 )
                             }
                         }
-                        blocks.add(ParagraphBlock(text, styles[styleOrd], runs, imgPath))
+                        blocks.add(ParagraphBlock(text, styles[styleOrd], runs, imgPath, anchorIds))
                     }
-                    chapters.add(BookChapter(idx, cTitle, blocks))
+                    chapters.add(BookChapter(idx, cTitle, blocks, cSourcePath))
                 }
                 ParsedBookContent.Reflowable(
                     metadata = ParsedMetadata(
@@ -100,6 +113,7 @@ object BookCache {
                 for (ch in content.chapters) {
                     dos.writeInt(ch.index)
                     dos.writeUTF(ch.title.take(1024))
+                    dos.writeUTF(ch.sourcePath.take(1024))
                     dos.writeInt(ch.blocks.size)
                     for (block in ch.blocks) {
                         writeLongString(dos, block.text)
@@ -111,6 +125,10 @@ object BookCache {
                         } else {
                             dos.writeBoolean(false)
                         }
+                        dos.writeInt(block.anchorIds.size)
+                        for (anchor in block.anchorIds) {
+                            dos.writeUTF(anchor.take(512))
+                        }
                         dos.writeInt(block.runs.size)
                         for (run in block.runs) {
                             dos.writeInt(run.start)
@@ -118,6 +136,13 @@ object BookCache {
                             dos.writeBoolean(run.bold)
                             dos.writeBoolean(run.italic)
                             dos.writeBoolean(run.code)
+                            val link = run.linkTarget
+                            if (link != null) {
+                                dos.writeBoolean(true)
+                                dos.writeUTF(link.take(1024))
+                            } else {
+                                dos.writeBoolean(false)
+                            }
                         }
                     }
                 }
