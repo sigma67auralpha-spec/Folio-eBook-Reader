@@ -2,7 +2,6 @@ package com.example.engine
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.util.LruCache
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.zip.ZipFile
@@ -10,11 +9,31 @@ import java.util.zip.ZipFile
 data class ComicImageEntry(val name: String, val bytes: ByteArray)
 data class RarImageHeader(val name: String, val dataOffset: Long, val packedSize: Int)
 
+enum class CbrArchiveStatus {
+    SUPPORTED,
+    RAR5_UNSUPPORTED,
+    COMPRESSED_RAR4_UNSUPPORTED,
+    EMPTY_OR_INVALID
+}
+
+data class CbrInspectionResult(
+    val status: CbrArchiveStatus,
+    val headers: List<RarImageHeader>
+)
+
 object ComicArchiveHelper {
 
     private val imageExts = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
-    private val cbzIndexCache = object : LruCache<String, List<String>>(4) {}
-    private val cbrIndexCache = object : LruCache<String, List<RarImageHeader>>(4) {}
+    private val cbzIndexCache = createLruMap<String, List<String>>(4)
+    private val cbrInspectCache = createLruMap<String, CbrInspectionResult>(4)
+
+    private fun <K, V> createLruMap(maxEntries: Int): MutableMap<K, V> =
+        java.util.Collections.synchronizedMap(
+            object : java.util.LinkedHashMap<K, V>(maxEntries + 1, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean =
+                    size > maxEntries
+            }
+        )
 
     private val cbzZipLock = Any()
     private var cachedZipKey: String? = null
@@ -60,10 +79,10 @@ object ComicArchiveHelper {
 
     private fun getCachedCbzNames(file: File, zip: ZipFile): List<String> {
         val key = "${file.absolutePath}:${file.lastModified()}"
-        return cbzIndexCache.get(key) ?: listCbzImageNames(zip).also { cbzIndexCache.put(key, it) }
+        return cbzIndexCache[key] ?: listCbzImageNames(zip).also { cbzIndexCache[key] = it }
     }
 
-    fun loadCbzPageBitmap(file: File, pageIndex: Int): Bitmap? {
+    fun loadCbzPageBitmap(file: File, pageIndex: Int, maxDim: Int = 2048): Bitmap? {
         return runCatching {
             val bytes = withCbzZip(file) { zip ->
                 val names = getCachedCbzNames(file, zip)
@@ -71,28 +90,48 @@ object ComicArchiveHelper {
                 val entry = zip.getEntry(targetName) ?: return null
                 zip.getInputStream(entry).use { it.readBytes() }
             }
-            decodeBoundedBitmap(bytes)
+            decodeBoundedBitmap(bytes, maxDim = maxDim)
         }.getOrNull()
     }
 
     /**
-     * Indexes RAR4 stored ("Store" method 0x30) image headers without copying every page's bytes into memory.
+     * Inspects a CBR (RAR) archive and distinguishes RAR5, compressed RAR4, empty/invalid,
+     * and supported stored (uncompressed method 0x30) RAR4 archives.
      */
-    fun listRarStoredHeaders(file: File): List<RarImageHeader> {
-        val key = "${file.absolutePath}:${file.lastModified()}"
-        cbrIndexCache.get(key)?.let { return it }
+    fun inspectCbrArchive(file: File): CbrInspectionResult {
+        val key = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
+        cbrInspectCache[key]?.let { return it }
 
         val result = mutableListOf<RarImageHeader>()
+        var sawCompressedImage = false
+        var detectedStatus: CbrArchiveStatus? = null
+
         runCatching {
             RandomAccessFile(file, "r").use { raf ->
                 val fileLen = raf.length()
-                if (fileLen < 14L) return emptyList()
-                val sig = ByteArray(7)
-                raf.readFully(sig)
-                val isRar4 = sig[0] == 0x52.toByte() && sig[1] == 0x61.toByte() &&
+                if (fileLen < 8L) {
+                    detectedStatus = CbrArchiveStatus.EMPTY_OR_INVALID
+                    return@use
+                }
+                val sig = ByteArray(8)
+                val sigRead = raf.read(sig, 0, minOf(8L, fileLen).toInt())
+                if (sigRead < 7) {
+                    detectedStatus = CbrArchiveStatus.EMPTY_OR_INVALID
+                    return@use
+                }
+                val isRarBase = sig[0] == 0x52.toByte() && sig[1] == 0x61.toByte() &&
                     sig[2] == 0x72.toByte() && sig[3] == 0x21.toByte() &&
-                    sig[4] == 0x1A.toByte() && sig[5] == 0x07.toByte() && sig[6] == 0x00.toByte()
-                if (!isRar4) return emptyList()
+                    sig[4] == 0x1A.toByte() && sig[5] == 0x07.toByte()
+                val isRar5 = isRarBase && sigRead >= 8 && sig[6] == 0x01.toByte() && sig[7] == 0x00.toByte()
+                if (isRar5) {
+                    detectedStatus = CbrArchiveStatus.RAR5_UNSUPPORTED
+                    return@use
+                }
+                val isRar4 = isRarBase && sig[6] == 0x00.toByte()
+                if (!isRar4 || fileLen < 14L) {
+                    detectedStatus = CbrArchiveStatus.EMPTY_OR_INVALID
+                    return@use
+                }
 
                 var pos = 7L
                 val headerBuf = ByteArray(32)
@@ -121,8 +160,12 @@ object ComicArchiveHelper {
                             val entryName = String(nameBytes, Charsets.UTF_8).substringBefore('\u0000')
                             val ext = entryName.substringAfterLast('.', "").lowercase()
                             val dataStart = pos + headSize
-                            if (method == 0x30 && ext in imageExts && packedSize > 0 && dataStart + packedSize <= fileLen) {
-                                result.add(RarImageHeader(entryName, dataStart, packedSize))
+                            if (ext in imageExts) {
+                                if (method == 0x30 && packedSize > 0 && dataStart + packedSize <= fileLen) {
+                                    result.add(RarImageHeader(entryName, dataStart, packedSize))
+                                } else if (method != 0x30) {
+                                    sawCompressedImage = true
+                                }
                             }
                         }
                     }
@@ -131,11 +174,25 @@ object ComicArchiveHelper {
                     pos += step
                 }
             }
+        }.onFailure {
+            detectedStatus = CbrArchiveStatus.EMPTY_OR_INVALID
         }
+
         val sorted = result.sortedWith(compareBy(naturalComparator) { it.name })
-        cbrIndexCache.put(key, sorted)
-        return sorted
+        val finalStatus = detectedStatus ?: when {
+            sorted.isNotEmpty() -> CbrArchiveStatus.SUPPORTED
+            sawCompressedImage -> CbrArchiveStatus.COMPRESSED_RAR4_UNSUPPORTED
+            else -> CbrArchiveStatus.EMPTY_OR_INVALID
+        }
+        return CbrInspectionResult(finalStatus, sorted).also {
+            cbrInspectCache[key] = it
+        }
     }
+
+    /**
+     * Indexes RAR4 stored ("Store" method 0x30) image headers without copying every page's bytes into memory.
+     */
+    fun listRarStoredHeaders(file: File): List<RarImageHeader> = inspectCbrArchive(file).headers
 
     fun listRarStoredImages(file: File): List<ComicImageEntry> {
         val headers = listRarStoredHeaders(file)
@@ -154,7 +211,7 @@ object ComicArchiveHelper {
         return result
     }
 
-    fun loadCbrPageBitmap(file: File, pageIndex: Int): Bitmap? {
+    fun loadCbrPageBitmap(file: File, pageIndex: Int, maxDim: Int = 2048): Bitmap? {
         val headers = listRarStoredHeaders(file)
         val target = headers.getOrNull(pageIndex) ?: return null
         return runCatching {
@@ -162,7 +219,7 @@ object ComicArchiveHelper {
                 val buf = ByteArray(target.packedSize)
                 raf.seek(target.dataOffset)
                 raf.readFully(buf)
-                decodeBoundedBitmap(buf)
+                decodeBoundedBitmap(buf, maxDim = maxDim)
             }
         }.getOrNull()
     }

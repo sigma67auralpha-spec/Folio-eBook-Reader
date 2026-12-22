@@ -69,6 +69,8 @@ import androidx.compose.material.icons.outlined.BrightnessMedium
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
@@ -327,8 +329,15 @@ fun ReaderScreen(
         }
     }
 
+    LaunchedEffect(ttsState.errorMessage) {
+        ttsState.errorMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            readerViewModel.ttsManager.clearError()
+        }
+    }
+
     LaunchedEffect(prefs.enableTts) {
-        if (!prefs.enableTts && ttsState.isSpeaking) {
+        if (!prefs.enableTts && (ttsState.isSpeaking || ttsState.isPaused)) {
             readerViewModel.ttsManager.stop()
         }
     }
@@ -731,7 +740,12 @@ fun ReaderScreen(
                                                 readerViewModel.ttsManager.stop()
                                             } else {
                                                 val blocks = chapter.blocks.map { it.text }
-                                                readerViewModel.ttsManager.updateVoiceParams(prefs.ttsRate, prefs.ttsPitch)
+                                                readerViewModel.ttsManager.updateVoiceParams(
+                                                    rate = prefs.ttsRate,
+                                                    pitch = prefs.ttsPitch,
+                                                    languageTag = prefs.ttsLanguageTag,
+                                                    voiceName = prefs.ttsVoiceName
+                                                )
                                                 readerViewModel.ttsManager.startReading(blocks, pIdx)
                                             }
                                         }
@@ -1150,7 +1164,8 @@ fun ReaderScreen(
                                 ) {
                                     itemsIndexed(
                                         items = chapter.blocks,
-                                        key = { pIdx, _ -> "${chapter.index}_$pIdx" }
+                                        key = { pIdx, _ -> "${chapter.index}_$pIdx" },
+                                        contentType = { _, block -> block.style }
                                     ) { pIdx, block ->
                                         val paraHighlights = chapterHighlightsByPara[pIdx].orEmpty()
                                         val isTtsActive = ttsState.isSpeaking && ttsState.currentParagraphIndex == pIdx
@@ -1467,8 +1482,7 @@ fun ReaderScreen(
                         modifier = Modifier.widthIn(max = 200.dp)
                     )
                     IconButton(
-                        onClick = { navigationHistory.clear() },
-                        modifier = Modifier.size(36.dp)
+                        onClick = { navigationHistory.clear() }
                     ) {
                         Icon(Icons.Outlined.Close, contentDescription = "Dismiss history", modifier = Modifier.size(16.dp))
                     }
@@ -1477,7 +1491,7 @@ fun ReaderScreen(
         }
 
         AnimatedVisibility(
-            visible = ttsState.isSpeaking,
+            visible = ttsState.isSpeaking || ttsState.isPaused,
             enter = if (prefs.eInkMode) EnterTransition.None else fadeIn(),
             exit = if (prefs.eInkMode) ExitTransition.None else fadeOut(),
             modifier = Modifier
@@ -1491,18 +1505,32 @@ fun ReaderScreen(
                 shadowElevation = 6.dp
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     IconButton(onClick = { readerViewModel.ttsManager.prevParagraph() }) {
                         Icon(Icons.Outlined.SkipPrevious, contentDescription = "Previous paragraph")
                     }
+                    IconButton(
+                        onClick = { readerViewModel.ttsManager.togglePause() },
+                        modifier = Modifier.testTag("tts_pause_resume_button")
+                    ) {
+                        Icon(
+                            if (ttsState.isPaused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
+                            contentDescription = if (ttsState.isPaused) "Resume reading aloud" else "Pause reading aloud"
+                        )
+                    }
+                    val statusLabel = buildString {
+                        append(if (ttsState.isPaused) "Paused" else "Speaking")
+                        if (ttsState.sleepMinutesRemaining > 0) {
+                            append(" • ${ttsState.sleepMinutesRemaining}m")
+                        }
+                    }
                     Text(
-                        text = if (ttsState.sleepMinutesRemaining > 0)
-                            "Speaking • ${ttsState.sleepMinutesRemaining}m"
-                        else "Speaking",
-                        style = MaterialTheme.typography.labelMedium
+                        text = statusLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 4.dp)
                     )
                     IconButton(onClick = { readerViewModel.ttsManager.nextParagraph() }) {
                         Icon(Icons.Outlined.SkipNext, contentDescription = "Next paragraph")
@@ -1772,6 +1800,9 @@ fun ReaderScreen(
             onDismiss = { showControlsSheet = false },
             onUpdatePrefs = { readerViewModel.updatePreferences(it) },
             onToggleTts = { readerViewModel.toggleTts() },
+            onToggleTtsPause = { readerViewModel.ttsManager.togglePause() },
+            onSelectTtsLanguage = { readerViewModel.selectTtsLanguage(it) },
+            onSelectTtsVoice = { readerViewModel.selectTtsVoice(it) },
             onSetSleepTimer = { readerViewModel.ttsManager.setSleepTimer(it) }
         )
     }
@@ -1786,7 +1817,7 @@ fun ReaderScreen(
             bookmarks = bookmarks,
             highlights = highlights,
             onDismiss = { showIndexSheet = false },
-            onJumpToUnit = { target -> pushHistoryAndJump(target, 0) },
+            onJumpToLocation = { chapterIdx, paragraphIdx -> pushHistoryAndJump(chapterIdx, paragraphIdx) },
             onDeleteBookmark = { readerViewModel.deleteBookmark(it) },
             onDeleteHighlight = { readerViewModel.deleteHighlight(it) },
             onExportNotesMarkdown = {
@@ -1820,7 +1851,12 @@ fun ReaderScreen(
                 }
             },
             onSpeak = { selected ->
-                readerViewModel.ttsManager.updateVoiceParams(prefs.ttsRate, prefs.ttsPitch)
+                readerViewModel.ttsManager.updateVoiceParams(
+                    rate = prefs.ttsRate,
+                    pitch = prefs.ttsPitch,
+                    languageTag = prefs.ttsLanguageTag,
+                    voiceName = prefs.ttsVoiceName
+                )
                 readerViewModel.ttsManager.startReading(listOf(selected), 0)
             },
             onSaveHighlight = { selected, sOff, eOff, note, color ->
@@ -2090,13 +2126,29 @@ private fun ReflowableBlockView(
         )
     }
 
-    val textStyle = resolveBlockTextStyle(
-        style = style,
-        prefs = prefs,
-        fontFamily = fontFamily,
-        inkColor = inkColor,
-        omitFirstLineIndent = omitFirstLineIndent
-    )
+    val textStyle = remember(
+        style,
+        fontFamily,
+        inkColor,
+        omitFirstLineIndent,
+        prefs.fontSizeSp,
+        prefs.lineHeightMultiplier,
+        prefs.letterSpacingEm,
+        prefs.readerFontWeight,
+        prefs.italicText,
+        prefs.textAlignment,
+        prefs.chapterTitleAlignment,
+        prefs.firstLineIndentDp,
+        prefs.autoHyphenation
+    ) {
+        resolveBlockTextStyle(
+            style = style,
+            prefs = prefs,
+            fontFamily = fontFamily,
+            inkColor = inkColor,
+            omitFirstLineIndent = omitFirstLineIndent
+        )
+    }
 
     val containerModifier = when (style) {
         BlockStyle.BLOCKQUOTE -> Modifier

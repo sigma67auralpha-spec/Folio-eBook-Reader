@@ -173,7 +173,7 @@ object BookParser {
 
     private fun extractCbrMetadata(file: File, fallbackTitle: String): ParsedMetadata {
         val headers = ComicArchiveHelper.listRarStoredHeaders(file)
-        val coverBmp = if (headers.isNotEmpty()) ComicArchiveHelper.loadCbrPageBitmap(file, 0) else null
+        val coverBmp = if (headers.isNotEmpty()) ComicArchiveHelper.loadCbrPageBitmap(file, 0, maxDim = 512) else null
         val coverBytes = coverBmp?.let { bmp ->
             ByteArrayOutputStream().use { out ->
                 bmp.compress(Bitmap.CompressFormat.JPEG, 80, out)

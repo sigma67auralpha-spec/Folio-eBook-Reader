@@ -53,7 +53,7 @@ internal fun ReaderControlsGeneralTab(
             onSelect = { mode -> onUpdatePrefs { it.copy(horizontalGestureMode = mode) } }
         )
 
-        Text("Tap Zone Layout", style = MaterialTheme.typography.bodyMedium)
+        Text("Tap Zones", style = MaterialTheme.typography.bodyMedium)
         ControlsSegmentedRow(
             options = TapZonePreset.entries,
             selected = preferences.tapZonePreset,
@@ -61,13 +61,13 @@ internal fun ReaderControlsGeneralTab(
                 when (it) {
                     TapZonePreset.CLASSIC_LR -> "Classic L/R"
                     TapZonePreset.ONE_HAND_RIGHT -> "One-Hand"
-                    TapZonePreset.SCROLL_ONLY -> "Center Only"
+                    TapZonePreset.SCROLL_ONLY -> "Scroll Only"
                 }
             },
             onSelect = { zone -> onUpdatePrefs { it.copy(tapZonePreset = zone) } }
         )
 
-        Text("Chapter Transition", style = MaterialTheme.typography.bodyMedium)
+        Text("Page Transition", style = MaterialTheme.typography.bodyMedium)
         ControlsSegmentedRow(
             options = PageAnimation.entries,
             selected = preferences.pageAnimation,
@@ -150,18 +150,18 @@ internal fun ReaderControlsGeneralTab(
         }
         ControlsToggleRow(
             title = "Left-Edge Brightness Swipe",
-            subtitle = "Drag along the left edge to adjust brightness",
+            subtitle = "Slide up or down on the left edge while reading",
             checked = preferences.swipeBrightness,
             onCheckedChange = { v -> onUpdatePrefs { it.copy(swipeBrightness = v) } }
         )
         ControlsToggleRow(
-            title = "Volume Key Paging",
-            subtitle = "Turn chapters or pages using physical volume buttons",
+            title = "Volume-Key Page Turn",
+            subtitle = "Use volume buttons to turn pages or chapters",
             checked = preferences.volumeKeyPaging,
             onCheckedChange = { v -> onUpdatePrefs { it.copy(volumeKeyPaging = v) } }
         )
 
-        Text("Screen Orientation", style = MaterialTheme.typography.bodyMedium)
+        Text("Reader Orientation Lock", style = MaterialTheme.typography.bodyMedium)
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -187,21 +187,21 @@ internal fun ReaderControlsGeneralTab(
         )
         ControlsToggleRow(
             title = "Keep Screen Awake",
-            subtitle = null,
+            subtitle = "Prevent screen sleep while a book is open",
             checked = preferences.keepScreenAwake,
             testTag = "sheet_keep_awake_switch",
             onCheckedChange = { v -> onUpdatePrefs { it.copy(keepScreenAwake = v) } }
         )
         ControlsToggleRow(
             title = "Two-Page Spread (Landscape)",
-            subtitle = "Show 2 side-by-side pages on wide screens in Page-by-Page mode",
+            subtitle = "Show two pages side-by-side on wide screens in Page-by-Page mode",
             checked = preferences.twoPageSpreadInLandscape,
             testTag = "sheet_two_page_spread_switch",
             onCheckedChange = { v -> onUpdatePrefs { it.copy(twoPageSpreadInLandscape = v) } }
         )
         ControlsToggleRow(
             title = "E-Ink Optimization Mode",
-            subtitle = "Instant turns, zero animations, and crisp high-contrast ink",
+            subtitle = "Disable animations and force crisp high-contrast ink",
             checked = preferences.eInkMode,
             testTag = "sheet_eink_mode_switch",
             onCheckedChange = { v -> onUpdatePrefs { it.copy(eInkMode = v) } }

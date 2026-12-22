@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,8 +32,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
-import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.outlined.Add
@@ -47,13 +48,11 @@ import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SelectAll
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -194,7 +193,8 @@ fun LibraryScreen(
     onRemoveBook: (BookEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var sortMenuExpanded by remember { mutableStateOf(false) }
+    var moreMenuExpanded by remember { mutableStateOf(false) }
+    var searchExpanded by remember { mutableStateOf(false) }
     var contextMenuBook by remember { mutableStateOf<BookWithRelations?>(null) }
     var activeSeriesName by remember { mutableStateOf<String?>(null) }
     var selectionMode by remember { mutableStateOf(false) }
@@ -204,9 +204,15 @@ fun LibraryScreen(
     var showBatchStatus by remember { mutableStateOf(false) }
     var showBatchDelete by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = selectionMode) {
-        selectionMode = false
-        selectedBookIds = emptySet()
+    val showSearchBar = searchExpanded || state.searchQuery.isNotEmpty()
+
+    BackHandler(enabled = selectionMode || (searchExpanded && state.searchQuery.isEmpty())) {
+        if (selectionMode) {
+            selectionMode = false
+            selectedBookIds = emptySet()
+        } else {
+            searchExpanded = false
+        }
     }
 
     val toggleBookSelected: (Long) -> Unit = { id ->
@@ -287,42 +293,41 @@ fun LibraryScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                        .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.displaySmall,
+                            style = MaterialTheme.typography.headlineLarge,
                             color = MaterialTheme.colorScheme.onBackground
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Outlined.Lock,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "${state.allBooks.size} local book${if (state.allBooks.size == 1) "" else "s"} • Private",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        val countText = "${state.allBooks.size} book${if (state.allBooks.size == 1) "" else "s"}"
+                        val folderText = if (state.watchedFolders.isNotEmpty()) {
+                            " • ${state.watchedFolders.size} linked folder${if (state.watchedFolders.size == 1) "" else "s"}"
+                        } else ""
+                        Text(
+                            text = countText + folderText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
-                            onClick = onToggleGroupSeries,
-                            modifier = Modifier.testTag("toggle_series_stacks_button")
+                            onClick = {
+                                if (showSearchBar) {
+                                    onSearchChange("")
+                                    searchExpanded = false
+                                } else {
+                                    searchExpanded = true
+                                }
+                            },
+                            modifier = Modifier.testTag("toggle_search_button")
                         ) {
                             Icon(
-                                imageVector = if (state.preferences.groupSeriesInLibrary)
-                                    Icons.Filled.Layers else Icons.Outlined.Layers,
-                                tint = if (state.preferences.groupSeriesInLibrary)
-                                    MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                contentDescription = "Toggle series stacks"
+                                imageVector = if (showSearchBar) Icons.Outlined.Close else Icons.Outlined.Search,
+                                contentDescription = if (showSearchBar) "Close search" else "Search library"
                             )
                         }
                         IconButton(
@@ -337,37 +342,105 @@ fun LibraryScreen(
                         }
                         Box {
                             IconButton(
-                                onClick = { sortMenuExpanded = true },
-                                modifier = Modifier.testTag("sort_menu_button")
+                                onClick = { moreMenuExpanded = true },
+                                modifier = Modifier.testTag("library_more_menu_button")
                             ) {
-                                Icon(Icons.AutoMirrored.Outlined.Sort, contentDescription = "Sort library")
+                                Icon(Icons.Outlined.MoreVert, contentDescription = "Library options")
                             }
                             DropdownMenu(
-                                expanded = sortMenuExpanded,
-                                onDismissRequest = { sortMenuExpanded = false }
+                                expanded = moreMenuExpanded,
+                                onDismissRequest = { moreMenuExpanded = false }
                             ) {
+                                Text(
+                                    text = "Sort by",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                )
                                 LibrarySortOrder.entries.forEach { order ->
+                                    val isCurrent = order == state.preferences.librarySortOrder
                                     DropdownMenuItem(
                                         text = {
                                             Text(
                                                 order.label,
-                                                fontWeight = if (order == state.preferences.librarySortOrder)
-                                                    FontWeight.Bold else FontWeight.Normal
+                                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal
                                             )
+                                        },
+                                        trailingIcon = {
+                                            if (isCurrent) {
+                                                Icon(
+                                                    Icons.Filled.Check,
+                                                    contentDescription = "Selected",
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
                                         },
                                         onClick = {
                                             onSelectSortOrder(order)
-                                            sortMenuExpanded = false
+                                            moreMenuExpanded = false
                                         }
                                     )
                                 }
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                DropdownMenuItem(
+                                    text = { Text("Group Series Stacks") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (state.preferences.groupSeriesInLibrary)
+                                                Icons.Filled.Layers else Icons.Outlined.Layers,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        if (state.preferences.groupSeriesInLibrary) {
+                                            Icon(
+                                                Icons.Filled.Check,
+                                                contentDescription = "Enabled",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        onToggleGroupSeries()
+                                        moreMenuExpanded = false
+                                    }
+                                )
+                                if (state.allBooks.isNotEmpty()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Select Multiple Books") },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.Checklist, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            selectionMode = true
+                                            moreMenuExpanded = false
+                                        }
+                                    )
+                                }
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                if (state.watchedFolders.isNotEmpty()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Sync Linked Folders") },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.Refresh, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            onRescanAllFolders()
+                                            moreMenuExpanded = false
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Link Local Folder") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.CreateNewFolder, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        onLinkFolder()
+                                        moreMenuExpanded = false
+                                    }
+                                )
                             }
-                        }
-                        IconButton(
-                            onClick = onLinkFolder,
-                            modifier = Modifier.testTag("link_folder_button")
-                        ) {
-                            Icon(Icons.Outlined.CreateNewFolder, contentDescription = "Link local folder")
                         }
                     }
                 }
@@ -377,67 +450,51 @@ fun LibraryScreen(
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
-            OutlinedTextField(
-                value = state.searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = { Text("Search title, author, series, or #tag") },
-                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (state.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+            AnimatedVisibility(visible = showSearchBar && !selectionMode) {
+                OutlinedTextField(
+                    value = state.searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = { Text("Search title, author, series, or #tag") },
+                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (state.searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchChange("") }) {
+                                Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+                            }
                         }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .testTag("library_search_input")
-            )
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp)
+                        .testTag("library_search_input")
+                )
+            }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (state.allBooks.isNotEmpty() && !selectionMode) {
-                    AssistChip(
-                        onClick = { selectionMode = true },
-                        label = { Text("Select") },
-                        leadingIcon = {
-                            Icon(Icons.Outlined.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        modifier = Modifier.testTag("library_select_chip")
-                    )
-                }
-                if (state.watchedFolders.isNotEmpty() && !selectionMode) {
-                    AssistChip(
-                        onClick = onRescanAllFolders,
-                        label = { Text("Sync") },
-                        leadingIcon = {
-                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        modifier = Modifier.testTag("library_sync_folders_chip")
-                    )
-                }
-                if (state.activeTagFilter != null) {
-                    FilterChip(
-                        selected = true,
-                        onClick = onClearTagFilter,
-                        label = { Text("#${state.activeTagFilter} ×") }
-                    )
-                }
-                LibraryFilterChip.entries.forEach { chip ->
-                    FilterChip(
-                        selected = state.activeFilter == chip,
-                        onClick = { onSelectFilter(chip) },
-                        label = { Text(chip.label) },
-                        modifier = Modifier.testTag("filter_chip_${chip.name.lowercase()}")
-                    )
+            if (!selectionMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (state.activeTagFilter != null) {
+                        FilterChip(
+                            selected = true,
+                            onClick = onClearTagFilter,
+                            label = { Text("#${state.activeTagFilter} ×") }
+                        )
+                    }
+                    LibraryFilterChip.entries.forEach { chip ->
+                        FilterChip(
+                            selected = state.activeFilter == chip,
+                            onClick = { onSelectFilter(chip) },
+                            label = { Text(chip.label) },
+                            modifier = Modifier.testTag("filter_chip_${chip.name.lowercase()}")
+                        )
+                    }
                 }
             }
 
@@ -475,7 +532,13 @@ fun LibraryScreen(
                                 )
                             }
                         }
-                        items(displayEntries, key = { it.key }) { entry ->
+                        items(
+                            items = displayEntries,
+                            key = { it.key },
+                            contentType = { entry ->
+                                if (entry is LibraryDisplayEntry.SeriesStack) "series_stack" else "single_book"
+                            }
+                        ) { entry ->
                             when (entry) {
                                 is LibraryDisplayEntry.SingleBook -> {
                                     val isSelected = entry.item.book.id in selectedBookIds
@@ -483,6 +546,7 @@ fun LibraryScreen(
                                         item = entry.item,
                                         showFormatBadge = state.preferences.showFormatBadges,
                                         showProgressBar = state.preferences.showProgressBars,
+                                        showTitles = state.preferences.showGridTitles,
                                         selectionMode = selectionMode,
                                         isSelected = isSelected,
                                         onOpen = {
@@ -532,7 +596,13 @@ fun LibraryScreen(
                                 )
                             }
                         }
-                        items(displayEntries, key = { it.key }) { entry ->
+                        items(
+                            items = displayEntries,
+                            key = { it.key },
+                            contentType = { entry ->
+                                if (entry is LibraryDisplayEntry.SeriesStack) "series_stack" else "single_book"
+                            }
+                        ) { entry ->
                             when (entry) {
                                 is LibraryDisplayEntry.SingleBook -> {
                                     val isSelected = entry.item.book.id in selectedBookIds
@@ -749,7 +819,7 @@ private fun ContinueReadingCard(
 ) {
     val book = item.book
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
         tonalElevation = 2.dp,
         modifier = Modifier
@@ -853,6 +923,7 @@ private fun BookGridCard(
     item: BookWithRelations,
     showFormatBadge: Boolean,
     showProgressBar: Boolean,
+    showTitles: Boolean = true,
     selectionMode: Boolean = false,
     isSelected: Boolean = false,
     onOpen: () -> Unit,
@@ -862,9 +933,9 @@ private fun BookGridCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(MaterialTheme.shapes.medium)
             .then(
-                if (isSelected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)).padding(4.dp)
+                if (isSelected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium).padding(4.dp)
                 else Modifier
             )
             .combinedClickable(onClick = onOpen, onLongClick = onOpenMenu)
@@ -906,27 +977,38 @@ private fun BookGridCard(
                     )
                 }
             }
+            if (!showTitles && showProgressBar && book.progressPercent > 0.5f) {
+                LinearProgressIndicator(
+                    progress = { (book.progressPercent / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                )
+            }
         }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = book.title,
-            style = MaterialTheme.typography.titleSmall,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = book.author,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        if (showProgressBar && book.progressPercent > 0.5f) {
-            Spacer(Modifier.height(4.dp))
-            LinearProgressIndicator(
-                progress = { (book.progressPercent / 100f).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp))
+        if (showTitles) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = book.title,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
+            Text(
+                text = book.author,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (showProgressBar && book.progressPercent > 0.5f) {
+                Spacer(Modifier.height(4.dp))
+                LinearProgressIndicator(
+                    progress = { (book.progressPercent / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp))
+                )
+            }
         }
     }
 }
@@ -945,12 +1027,12 @@ private fun BookListRow(
     val book = item.book
     val (badgeBg, badgeFg) = formatBadgeColors(book.format)
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = MaterialTheme.shapes.medium,
         tonalElevation = if (isSelected) 4.dp else 1.dp,
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                if (isSelected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
+                if (isSelected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium)
                 else Modifier
             )
             .combinedClickable(onClick = onOpen, onLongClick = onOpenMenu)

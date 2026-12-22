@@ -101,7 +101,7 @@ fun StatsScreen(
         calculateStreaks(dailyTotals, todayEpoch)
     }
 
-    val isDark = state.preferences.appDarkTheme ?: isSystemInDarkTheme()
+    val isDark = state.preferences.resolvedIsDark(isSystemInDarkTheme())
 
     val utcDayFmt = remember {
         SimpleDateFormat("EEE", Locale.getDefault()).apply {
@@ -126,7 +126,7 @@ fun StatsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Text("Reading Journal", style = MaterialTheme.typography.headlineMedium)
+            Text("Reading Journal", style = MaterialTheme.typography.headlineLarge)
             Text(
                 "Private on-device stats • Can be hidden anytime in Settings",
                 style = MaterialTheme.typography.bodySmall,
@@ -164,7 +164,7 @@ fun StatsScreen(
 
         item {
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = MaterialTheme.shapes.large,
                 tonalElevation = 1.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -213,7 +213,7 @@ fun StatsScreen(
         if (formatCounts.isNotEmpty()) {
             item {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = MaterialTheme.shapes.large,
                     tonalElevation = 1.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -443,7 +443,7 @@ private fun StatMetricCard(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = MaterialTheme.shapes.medium,
         tonalElevation = 1.dp,
         modifier = modifier
     ) {

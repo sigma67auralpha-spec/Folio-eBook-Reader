@@ -218,20 +218,41 @@ internal fun buildSliceAnnotatedString(
     val safeEnd = endChar.coerceIn(safeStart, fullText.length)
     val sliceText = fullText.substring(safeStart, safeEnd)
     val useBionic = prefs.bionicReading && (style == BlockStyle.BODY || style == BlockStyle.BLOCKQUOTE)
+    if (sliceText.isEmpty() || (!useBionic && runs.isEmpty() && highlights.isEmpty() && !isTtsHighlighted)) {
+        return AnnotatedString(sliceText)
+    }
     val bionicBoldWeight = FontWeight((prefs.readerFontWeight.weightValue + 300).coerceIn(600, 900))
 
     return buildAnnotatedString {
         append(sliceText)
-        if (useBionic && sliceText.isNotEmpty()) {
-            bionicWordRanges(fullText).forEach { range ->
-                val clippedStart = maxOf(range.first, safeStart)
-                val clippedEnd = minOf(range.last + 1, safeEnd)
-                if (clippedStart < clippedEnd) {
-                    addStyle(
-                        SpanStyle(fontWeight = bionicBoldWeight),
-                        clippedStart - safeStart,
-                        clippedEnd - safeStart
-                    )
+        if (useBionic) {
+            var wordStart = safeStart
+            while (wordStart > 0 && Character.isLetterOrDigit(fullText[wordStart - 1])) {
+                wordStart--
+            }
+            var i = wordStart
+            while (i < safeEnd) {
+                if (Character.isLetterOrDigit(fullText[i])) {
+                    val start = i
+                    while (i < fullText.length && Character.isLetterOrDigit(fullText[i])) i++
+                    val len = i - start
+                    val boldLen = when {
+                        len <= 1 -> 1
+                        len <= 3 -> 1
+                        len <= 6 -> 2
+                        else -> (len * 0.45f).roundToInt().coerceIn(2, len - 1)
+                    }
+                    val clippedStart = maxOf(start, safeStart)
+                    val clippedEnd = minOf(start + boldLen, safeEnd)
+                    if (clippedStart < clippedEnd) {
+                        addStyle(
+                            SpanStyle(fontWeight = bionicBoldWeight),
+                            clippedStart - safeStart,
+                            clippedEnd - safeStart
+                        )
+                    }
+                } else {
+                    i++
                 }
             }
         }

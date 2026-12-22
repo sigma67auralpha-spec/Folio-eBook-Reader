@@ -576,4 +576,104 @@ class ExampleUnitTest {
         val idx = sample.indexOf("right now!")
         assertEquals(idx until (idx + "right now!".length), legacy)
     }
+
+    @Test
+    fun cbrArchiveInspectionDistinguishesRar5CompressedRar4AndInvalid() {
+        val tempDir = kotlin.io.path.createTempDirectory("folio_cbr_inspect").toFile()
+        tempDir.deleteOnExit()
+
+        val rar5File = File(tempDir, "modern.cbr").apply {
+            writeBytes(byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00, 0x01, 0x02))
+        }
+        assertEquals(
+            com.example.engine.CbrArchiveStatus.RAR5_UNSUPPORTED,
+            ComicArchiveHelper.inspectCbrArchive(rar5File).status
+        )
+
+        val invalidFile = File(tempDir, "broken.cbr").apply {
+            writeBytes(byteArrayOf(0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08))
+        }
+        assertEquals(
+            com.example.engine.CbrArchiveStatus.EMPTY_OR_INVALID,
+            ComicArchiveHelper.inspectCbrArchive(invalidFile).status
+        )
+
+        // Minimal RAR4 header containing a compressed (method 0x33) jpg entry
+        val nameBytes = "page1.jpg".toByteArray(Charsets.UTF_8)
+        val headSize = 32 + nameBytes.size
+        val header = ByteArray(headSize)
+        header[2] = 0x74.toByte()
+        header[5] = (headSize and 0xFF).toByte()
+        header[6] = ((headSize shr 8) and 0xFF).toByte()
+        header[7] = 4 // packedSize = 4
+        header[25] = 0x33.toByte() // compressed (not Store 0x30)
+        header[26] = (nameBytes.size and 0xFF).toByte()
+        header[27] = ((nameBytes.size shr 8) and 0xFF).toByte()
+        System.arraycopy(nameBytes, 0, header, 32, nameBytes.size)
+        val rar4Compressed = File(tempDir, "compressed.cbr").apply {
+            writeBytes(
+                byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00) +
+                    header +
+                    byteArrayOf(1, 2, 3, 4)
+            )
+        }
+        assertEquals(
+            com.example.engine.CbrArchiveStatus.COMPRESSED_RAR4_UNSUPPORTED,
+            ComicArchiveHelper.inspectCbrArchive(rar4Compressed).status
+        )
+    }
+
+    @Test
+    fun fixedPageAndTtsPreferenceGuardsAvoidUnnecessaryWork() {
+        val base = com.example.data.model.ReaderPreferences()
+        assertEquals(
+            false,
+            com.example.ui.viewmodel.shouldRerenderFixedPage(base, base.copy(warmthTint = 0.3f, fullscreenMode = true))
+        )
+        assertEquals(
+            true,
+            com.example.ui.viewmodel.shouldRerenderFixedPage(base, base.copy(pdfMarginCrop = true))
+        )
+        assertEquals(
+            true,
+            com.example.ui.viewmodel.shouldRerenderFixedPage(base, base.copy(pdfDarkInvert = true))
+        )
+        assertEquals(
+            true,
+            com.example.ui.viewmodel.shouldRerenderFixedPage(base, base.copy(comicDoubleSpread = true))
+        )
+
+        assertEquals(
+            false,
+            com.example.ui.viewmodel.shouldUpdateTtsParams(base, base.copy(fontSizeSp = 22f))
+        )
+        assertEquals(
+            true,
+            com.example.ui.viewmodel.shouldUpdateTtsParams(base, base.copy(ttsRate = 1.25f))
+        )
+        assertEquals(
+            true,
+            com.example.ui.viewmodel.shouldUpdateTtsParams(base, base.copy(ttsLanguageTag = "de-DE"))
+        )
+        assertEquals(
+            true,
+            com.example.ui.viewmodel.shouldUpdateTtsParams(base, base.copy(ttsVoiceName = "voice-a"))
+        )
+    }
+
+    @Test
+    fun appearancePreferencesResolveDarkModeAndCornerStyles() {
+        val base = com.example.data.model.ReaderPreferences()
+        assertEquals(false, base.copy(appThemeMode = com.example.data.model.AppThemeMode.SYSTEM).resolvedIsDark(false))
+        assertEquals(true, base.copy(appThemeMode = com.example.data.model.AppThemeMode.SYSTEM).resolvedIsDark(true))
+        assertEquals(false, base.copy(appThemeMode = com.example.data.model.AppThemeMode.LIGHT).resolvedIsDark(true))
+        assertEquals(true, base.copy(appThemeMode = com.example.data.model.AppThemeMode.DARK).resolvedIsDark(false))
+        assertEquals(true, base.copy(appThemeMode = com.example.data.model.AppThemeMode.AMOLED).resolvedIsDark(false))
+
+        val sharp = com.example.data.model.AppCornerStyle.SHARP
+        val soft = com.example.data.model.AppCornerStyle.SOFT
+        val rounded = com.example.data.model.AppCornerStyle.ROUNDED
+        assertEquals(true, sharp.mediumDp < soft.mediumDp && soft.mediumDp < rounded.mediumDp)
+        assertEquals(true, sharp.coverEndDp < soft.coverEndDp && soft.coverEndDp < rounded.coverEndDp)
+    }
 }

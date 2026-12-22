@@ -35,6 +35,9 @@ internal fun ReaderControlsTypographyTab(
     ttsState: TtsState,
     onUpdatePrefs: ((ReaderPreferences) -> ReaderPreferences) -> Unit,
     onToggleTts: () -> Unit,
+    onToggleTtsPause: () -> Unit,
+    onSelectTtsLanguage: (String) -> Unit,
+    onSelectTtsVoice: (String) -> Unit,
     onSetSleepTimer: (Int) -> Unit
 ) {
     Column(
@@ -247,20 +250,50 @@ internal fun ReaderControlsTypographyTab(
         if (preferences.enableTts) {
             HorizontalDivider()
             ControlsSectionTitle("Offline Text-to-Speech")
+            if (!ttsState.errorMessage.isNullOrBlank()) {
+                Text(
+                    text = ttsState.errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedButton(
-                    onClick = onToggleTts,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("sheet_tts_toggle")
-                ) {
-                    Text(if (ttsState.isSpeaking) "Stop Speaking" else "Read Aloud")
+                val ttsActive = ttsState.isSpeaking || ttsState.isPaused
+                if (ttsActive) {
+                    OutlinedButton(
+                        onClick = onToggleTtsPause,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("sheet_tts_pause_toggle")
+                    ) {
+                        Text(if (ttsState.isPaused) "Resume" else "Pause")
+                    }
+                    OutlinedButton(
+                        onClick = onToggleTts,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("sheet_tts_toggle")
+                    ) {
+                        Text("Stop")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onToggleTts,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("sheet_tts_toggle")
+                    ) {
+                        Text("Read Aloud")
+                    }
                 }
-                listOf(0, 15, 30).forEach { mins ->
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Sleep Timer", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                listOf(0, 15, 30, 60).forEach { mins ->
                     FilterChip(
-                        selected = (mins > 0 && ttsState.sleepMinutesRemaining > 0 && ttsState.sleepMinutesRemaining <= mins),
+                        selected = if (mins == 0) ttsState.sleepMinutesRemaining == 0 else (ttsState.sleepMinutesRemaining > 0 && ttsState.sleepMinutesRemaining <= mins),
                         onClick = { onSetSleepTimer(mins) },
                         label = { Text(if (mins == 0) "Off" else "${mins}m") }
                     )
@@ -280,6 +313,46 @@ internal fun ReaderControlsTypographyTab(
                 range = 0.75f..1.35f,
                 onValueChange = { v -> onUpdatePrefs { it.copy(ttsPitch = v) } }
             )
+            if (ttsState.availableLanguages.isNotEmpty()) {
+                Text("Language (Offline Voices)", style = MaterialTheme.typography.bodyMedium)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FilterChip(
+                        selected = preferences.ttsLanguageTag.isBlank(),
+                        onClick = { onSelectTtsLanguage("") },
+                        label = { Text("System Default") }
+                    )
+                    ttsState.availableLanguages.take(12).forEach { lang ->
+                        FilterChip(
+                            selected = preferences.ttsLanguageTag.equals(lang.tag, ignoreCase = true),
+                            onClick = { onSelectTtsLanguage(lang.tag) },
+                            label = { Text(lang.displayName, maxLines = 1) }
+                        )
+                    }
+                }
+            }
+            if (ttsState.availableVoices.size > 1) {
+                Text("Voice", style = MaterialTheme.typography.bodyMedium)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FilterChip(
+                        selected = preferences.ttsVoiceName.isBlank(),
+                        onClick = { onSelectTtsVoice("") },
+                        label = { Text("Default") }
+                    )
+                    ttsState.availableVoices.take(8).forEach { voice ->
+                        FilterChip(
+                            selected = preferences.ttsVoiceName == voice.name,
+                            onClick = { onSelectTtsVoice(voice.name) },
+                            label = { Text(voice.label, maxLines = 1) }
+                        )
+                    }
+                }
+            }
         }
     }
 }

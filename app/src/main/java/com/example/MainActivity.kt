@@ -53,6 +53,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.data.model.AppThemeMode
 import com.example.data.model.BookEntity
 import com.example.data.model.BookFormat
 import com.example.data.model.BookWithRelations
@@ -133,9 +134,21 @@ fun FolioAppRoot(
     libraryViewModel: LibraryViewModel = viewModel()
 ) {
     val state by libraryViewModel.uiState.collectAsStateWithLifecycle()
-    val darkTheme = state.preferences.appDarkTheme ?: isSystemInDarkTheme()
+    val prefs = state.preferences
+    val darkTheme = prefs.resolvedIsDark(isSystemInDarkTheme())
 
-    FolioTheme(darkTheme = darkTheme, accent = state.preferences.appAccent) {
+    FolioTheme(
+        darkTheme = darkTheme,
+        amoled = prefs.appThemeMode == AppThemeMode.AMOLED,
+        palette = prefs.appPalette,
+        accent = prefs.appAccent,
+        customAccentHex = prefs.customAccentHex,
+        accentAsPrimary = prefs.accentAsPrimary,
+        useDynamicColor = prefs.useDynamicColor,
+        fontStyle = prefs.appFontStyle,
+        cornerStyle = prefs.appCornerStyle,
+        coverStyle = prefs.appCoverStyle
+    ) {
         val navController = rememberNavController()
         val navBackStack by navController.currentBackStackEntryAsState()
         val currentRoute = navBackStack?.destination?.route ?: FolioTab.LIBRARY.route

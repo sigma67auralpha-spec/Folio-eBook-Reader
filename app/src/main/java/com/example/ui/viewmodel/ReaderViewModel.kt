@@ -20,6 +20,7 @@ import com.example.data.model.ReaderPreferences
 import com.example.engine.BookCache
 import com.example.engine.BookChapter
 import com.example.engine.BookParser
+import com.example.engine.CbrArchiveStatus
 import com.example.engine.ComicArchiveHelper
 import com.example.engine.ParsedBookContent
 import com.example.engine.PdfPageHelper
@@ -48,6 +49,23 @@ internal fun computeElapsedSecondsToFlush(
     if (nowMs <= anchorMs) return 0L
     return ((nowMs - anchorMs) / 1000L).coerceIn(0L, maxChunkSeconds)
 }
+
+internal fun shouldRerenderFixedPage(
+    oldPrefs: ReaderPreferences,
+    newPrefs: ReaderPreferences
+): Boolean =
+    oldPrefs.pdfMarginCrop != newPrefs.pdfMarginCrop ||
+        oldPrefs.pdfDarkInvert != newPrefs.pdfDarkInvert ||
+        oldPrefs.comicDoubleSpread != newPrefs.comicDoubleSpread
+
+internal fun shouldUpdateTtsParams(
+    oldPrefs: ReaderPreferences,
+    newPrefs: ReaderPreferences
+): Boolean =
+    oldPrefs.ttsRate != newPrefs.ttsRate ||
+        oldPrefs.ttsPitch != newPrefs.ttsPitch ||
+        oldPrefs.ttsLanguageTag != newPrefs.ttsLanguageTag ||
+        oldPrefs.ttsVoiceName != newPrefs.ttsVoiceName
 
 data class SearchMatch(
     val chapterIndex: Int,
@@ -118,7 +136,11 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private var prefetchJob: Job? = null
     private var searchJob: Job? = null
     private var lastLoadedPdfOptions: Triple<Int, Boolean, Boolean>? = null
-    private val pageBitmapCache = object : LruCache<String, Bitmap>(6) {}
+    // Byte-aware 24 MB bitmap cache avoids OOM on large comics while caching more smaller PDF pages
+    private val pageBitmapCache = object : LruCache<String, Bitmap>(24 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
 
     fun loadBook(bookId: Long) {
         flushReadingSession()
@@ -197,24 +219,42 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         renderFixedPage(safeUnit)
                     }
                     FormatCategory.COMIC -> {
-                        val count = if (loaded.format == BookFormat.CBZ) {
-                            ComicArchiveHelper.getCbzPageCount(file)
+                        if (loaded.format == BookFormat.CBZ) {
+                            val count = ComicArchiveHelper.getCbzPageCount(file)
+                            if (count <= 0) {
+                                _contentState.value = ReaderContentState.Error("No comic image pages found inside archive.")
+                            } else {
+                                val safeUnit = loaded.currentUnit.coerceIn(0, count - 1)
+                                _currentUnit.value = safeUnit
+                                _contentState.value = ReaderContentState.FixedPage(count, isComic = true)
+                                renderFixedPage(safeUnit)
+                            }
                         } else {
-                            ComicArchiveHelper.listRarStoredHeaders(file).size
-                        }
-                        if (count <= 0) {
-                            _contentState.value = ReaderContentState.Error(
-                                if (loaded.format == BookFormat.CBR) {
-                                    "This CBR uses compressed RAR blocks. Uncompressed CBR and CBZ archives are supported natively."
-                                } else {
-                                    "No comic image pages found inside archive."
+                            val inspection = ComicArchiveHelper.inspectCbrArchive(file)
+                            when (inspection.status) {
+                                CbrArchiveStatus.SUPPORTED -> {
+                                    val count = inspection.headers.size
+                                    val safeUnit = loaded.currentUnit.coerceIn(0, count - 1)
+                                    _currentUnit.value = safeUnit
+                                    _contentState.value = ReaderContentState.FixedPage(count, isComic = true)
+                                    renderFixedPage(safeUnit)
                                 }
-                            )
-                        } else {
-                            val safeUnit = loaded.currentUnit.coerceIn(0, count - 1)
-                            _currentUnit.value = safeUnit
-                            _contentState.value = ReaderContentState.FixedPage(count, isComic = true)
-                            renderFixedPage(safeUnit)
+                                CbrArchiveStatus.RAR5_UNSUPPORTED -> {
+                                    _contentState.value = ReaderContentState.Error(
+                                        "This CBR uses the RAR5 format, which isn't supported yet. Repack it as a .cbz (ZIP) archive or an uncompressed RAR4 file."
+                                    )
+                                }
+                                CbrArchiveStatus.COMPRESSED_RAR4_UNSUPPORTED -> {
+                                    _contentState.value = ReaderContentState.Error(
+                                        "This CBR uses compressed RAR4 blocks. Convert it to .cbz (ZIP) or save it uncompressed (Store mode)."
+                                    )
+                                }
+                                CbrArchiveStatus.EMPTY_OR_INVALID -> {
+                                    _contentState.value = ReaderContentState.Error(
+                                        "No readable comic image pages found inside this CBR archive."
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -560,11 +600,16 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleTts(startParagraphIndex: Int = 0) {
         val st = _contentState.value as? ReaderContentState.Reflowable ?: return
-        if (ttsState.value.isSpeaking) {
+        if (ttsState.value.isSpeaking || ttsState.value.isPaused) {
             ttsManager.stop()
         } else {
             val prefs = preferences.value
-            ttsManager.updateVoiceParams(prefs.ttsRate, prefs.ttsPitch)
+            ttsManager.updateVoiceParams(
+                rate = prefs.ttsRate,
+                pitch = prefs.ttsPitch,
+                languageTag = prefs.ttsLanguageTag,
+                voiceName = prefs.ttsVoiceName
+            )
             val blocks = st.chapters.getOrNull(_currentUnit.value)?.blocks?.map { it.text }.orEmpty()
             if (blocks.isNotEmpty()) {
                 ttsManager.startReading(blocks, startParagraphIndex)
@@ -574,12 +619,32 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun selectTtsLanguage(languageTag: String) {
+        ttsManager.setLanguage(languageTag)
+        updatePreferences { it.copy(ttsLanguageTag = languageTag, ttsVoiceName = "") }
+    }
+
+    fun selectTtsVoice(voiceName: String) {
+        ttsManager.setVoice(voiceName)
+        updatePreferences { it.copy(ttsVoiceName = voiceName) }
+    }
+
     fun updatePreferences(transform: (ReaderPreferences) -> ReaderPreferences) {
+        val previous = preferences.value
         viewModelScope.launch {
             prefsRepo.update(transform)
-            val updated = preferences.value
-            ttsManager.updateVoiceParams(updated.ttsRate, updated.ttsPitch)
-            if (_contentState.value is ReaderContentState.FixedPage) {
+            val updated = transform(previous)
+            if (shouldUpdateTtsParams(previous, updated)) {
+                ttsManager.updateVoiceParams(
+                    rate = updated.ttsRate,
+                    pitch = updated.ttsPitch,
+                    languageTag = updated.ttsLanguageTag,
+                    voiceName = updated.ttsVoiceName
+                )
+            }
+            if (_contentState.value is ReaderContentState.FixedPage &&
+                shouldRerenderFixedPage(previous, updated)
+            ) {
                 renderFixedPage(_currentUnit.value, forceRefresh = true)
             }
         }

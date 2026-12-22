@@ -73,7 +73,7 @@ fun ReaderIndexAndNotesSheet(
     bookmarks: List<BookmarkEntity>,
     highlights: List<HighlightEntity>,
     onDismiss: () -> Unit,
-    onJumpToUnit: (Int) -> Unit,
+    onJumpToLocation: (chapterIndex: Int, paragraphIndex: Int) -> Unit,
     onDeleteBookmark: (BookmarkEntity) -> Unit,
     onDeleteHighlight: (HighlightEntity) -> Unit,
     onExportNotesMarkdown: () -> Unit
@@ -104,7 +104,7 @@ fun ReaderIndexAndNotesSheet(
                                             else Color.Transparent
                                         )
                                         .clickable {
-                                            onJumpToUnit(ch.index)
+                                            onJumpToLocation(ch.index, 0)
                                             onDismiss()
                                         }
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -137,7 +137,7 @@ fun ReaderIndexAndNotesSheet(
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
                                         .clickable {
-                                            onJumpToUnit(page)
+                                            onJumpToLocation(page, 0)
                                             onDismiss()
                                         }
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -172,15 +172,18 @@ fun ReaderIndexAndNotesSheet(
                         } else {
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 items(highlights, key = { it.id }) { hl ->
+                                    val chapterLabel = chapters.getOrNull(hl.chapterIndex)?.title
+                                        ?: "Section ${hl.chapterIndex + 1}"
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
                                         tonalElevation = 1.dp,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable {
-                                                onJumpToUnit(hl.chapterIndex)
+                                                onJumpToLocation(hl.chapterIndex, hl.paragraphIndex.coerceAtLeast(0))
                                                 onDismiss()
                                             }
+                                            .testTag("highlight_item_${hl.id}")
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(12.dp),
@@ -209,6 +212,14 @@ fun ReaderIndexAndNotesSheet(
                                                         color = MaterialTheme.colorScheme.secondary
                                                     )
                                                 }
+                                                Spacer(Modifier.height(4.dp))
+                                                Text(
+                                                    text = chapterLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
                                             IconButton(onClick = { onDeleteHighlight(hl) }) {
                                                 Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete highlight")
@@ -237,7 +248,7 @@ fun ReaderIndexAndNotesSheet(
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
                                         .clickable {
-                                            onJumpToUnit(bm.unitIndex)
+                                            onJumpToLocation(bm.unitIndex, 0)
                                             onDismiss()
                                         }
                                         .padding(horizontal = 10.dp, vertical = 8.dp),

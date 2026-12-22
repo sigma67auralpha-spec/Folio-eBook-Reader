@@ -57,10 +57,13 @@ fun ReaderControlsSheet(
     onDismiss: () -> Unit,
     onUpdatePrefs: ((ReaderPreferences) -> ReaderPreferences) -> Unit,
     onToggleTts: () -> Unit,
+    onToggleTtsPause: () -> Unit,
+    onSelectTtsLanguage: (String) -> Unit,
+    onSelectTtsVoice: (String) -> Unit,
     onSetSleepTimer: (Int) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedTab by rememberSaveable { mutableIntStateOf(if (category == FormatCategory.REFLOWABLE) 1 else 0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -75,7 +78,7 @@ fun ReaderControlsSheet(
                 .navigationBarsPadding()
         ) {
             if (category == FormatCategory.REFLOWABLE) {
-                val tabs = listOf("General", "Reader", "Colors")
+                val tabs = listOf("Text", "Page", "Theme")
                 PrimaryTabRow(selectedTabIndex = selectedTab) {
                     tabs.forEachIndexed { index, title ->
                         Tab(
@@ -95,16 +98,19 @@ fun ReaderControlsSheet(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     when (selectedTab) {
-                        0 -> ReaderControlsGeneralTab(
-                            preferences = preferences,
-                            onUpdatePrefs = onUpdatePrefs
-                        )
-                        1 -> ReaderControlsTypographyTab(
+                        0 -> ReaderControlsTypographyTab(
                             preferences = preferences,
                             ttsState = ttsState,
                             onUpdatePrefs = onUpdatePrefs,
                             onToggleTts = onToggleTts,
+                            onToggleTtsPause = onToggleTtsPause,
+                            onSelectTtsLanguage = onSelectTtsLanguage,
+                            onSelectTtsVoice = onSelectTtsVoice,
                             onSetSleepTimer = onSetSleepTimer
+                        )
+                        1 -> ReaderControlsGeneralTab(
+                            preferences = preferences,
+                            onUpdatePrefs = onUpdatePrefs
                         )
                         else -> ReaderControlsColorTab(
                             preferences = preferences,
@@ -189,7 +195,7 @@ fun ReaderControlsSheet(
                             onValueChange = { v -> onUpdatePrefs { it.copy(screenBrightness = v) } }
                         )
                     }
-                    Text("Orientation", style = MaterialTheme.typography.bodyMedium)
+                    Text("Reader Orientation Lock", style = MaterialTheme.typography.bodyMedium)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -205,7 +211,7 @@ fun ReaderControlsSheet(
                     }
                     ControlsToggleRow(
                         title = "Keep Screen Awake",
-                        subtitle = null,
+                        subtitle = "Prevent screen sleep while a book is open",
                         checked = preferences.keepScreenAwake,
                         testTag = "sheet_keep_awake_switch",
                         onCheckedChange = { v -> onUpdatePrefs { it.copy(keepScreenAwake = v) } }

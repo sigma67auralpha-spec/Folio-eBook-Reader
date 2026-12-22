@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -36,10 +37,13 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Size
+import com.example.data.model.AppCoverStyle
 import com.example.data.model.BookEntity
 import com.example.data.model.BookFormat
 import com.example.data.model.FormatCategory
 import com.example.ui.theme.LiterataFontFamily
+import com.example.ui.theme.LocalAppCornerStyle
+import com.example.ui.theme.LocalAppCoverStyle
 import java.io.File
 import kotlin.math.abs
 
@@ -70,13 +74,39 @@ fun BookCover(
 ) {
     val coverFile = remember(book.coverPath) { book.coverPath?.let { File(it) } }
     var coverLoadFailed by remember(book.coverPath) { mutableStateOf(false) }
-    val shape = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 10.dp, bottomEnd = 10.dp)
+    val coverStyle = LocalAppCoverStyle.current
+    val cornerStyle = LocalAppCornerStyle.current
+    val shape = RoundedCornerShape(
+        topStart = cornerStyle.coverStartDp.dp,
+        bottomStart = cornerStyle.coverStartDp.dp,
+        topEnd = cornerStyle.coverEndDp.dp,
+        bottomEnd = cornerStyle.coverEndDp.dp
+    )
 
     Box(
         modifier = modifier
             .aspectRatio(0.68f)
+            .then(
+                if (coverStyle == AppCoverStyle.ELEVATED) {
+                    Modifier.shadow(elevation = 6.dp, shape = shape, clip = false)
+                } else Modifier
+            )
             .clip(shape)
-            .border(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), shape)
+            .then(
+                when (coverStyle) {
+                    AppCoverStyle.FRAMED -> Modifier.border(
+                        1.5.dp,
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f),
+                        shape
+                    )
+                    AppCoverStyle.ELEVATED -> Modifier
+                    AppCoverStyle.CLASSIC, AppCoverStyle.SPINE -> Modifier.border(
+                        0.8.dp,
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                        shape
+                    )
+                }
+            )
     ) {
         if (coverFile != null && !coverLoadFailed) {
             val context = LocalContext.current
@@ -148,6 +178,23 @@ fun BookCover(
                     Spacer(modifier = Modifier.height(6.dp))
                 }
             }
+        }
+
+        if (coverStyle == AppCoverStyle.SPINE && coverFile != null && !coverLoadFailed) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(10.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.32f),
+                                Color.White.copy(alpha = 0.12f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
         }
 
         if (showFormatBadge) {

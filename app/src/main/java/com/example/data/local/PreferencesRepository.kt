@@ -10,6 +10,11 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppAccent
+import com.example.data.model.AppCornerStyle
+import com.example.data.model.AppCoverStyle
+import com.example.data.model.AppFontStyle
+import com.example.data.model.AppPalette
+import com.example.data.model.AppThemeMode
 import com.example.data.model.DoubleTapAction
 import com.example.data.model.HorizontalGestureMode
 import com.example.data.model.ImageColorEffect
@@ -90,13 +95,22 @@ class PreferencesRepository(private val context: Context) {
         val SHOW_CONTINUE_READING = booleanPreferencesKey("show_continue_reading")
         val SHOW_PROGRESS_BARS = booleanPreferencesKey("show_progress_bars")
         val SHOW_FORMAT_BADGES = booleanPreferencesKey("show_format_badges")
+        val SHOW_GRID_TITLES = booleanPreferencesKey("show_grid_titles")
         val SHOW_READER_FOOTER = booleanPreferencesKey("show_reader_footer")
         val SHOW_CLOCK_IN_READER = booleanPreferencesKey("show_clock_in_reader")
         val SHOW_ETA_IN_READER = booleanPreferencesKey("show_eta_in_reader")
         val ENABLE_HIGHLIGHTS = booleanPreferencesKey("enable_highlights")
         val ENABLE_TTS = booleanPreferencesKey("enable_tts")
         val APP_DARK_THEME = stringPreferencesKey("app_dark_theme")
+        val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
+        val APP_PALETTE = stringPreferencesKey("app_palette")
         val APP_ACCENT = stringPreferencesKey("app_accent")
+        val CUSTOM_ACCENT_HEX = longPreferencesKey("custom_accent_hex")
+        val ACCENT_AS_PRIMARY = booleanPreferencesKey("accent_as_primary")
+        val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
+        val APP_FONT_STYLE = stringPreferencesKey("app_font_style")
+        val APP_CORNER_STYLE = stringPreferencesKey("app_corner_style")
+        val APP_COVER_STYLE = stringPreferencesKey("app_cover_style")
         val LIBRARY_DENSITY = stringPreferencesKey("library_density")
         val GROUP_SERIES_IN_LIBRARY = booleanPreferencesKey("group_series_in_library")
         val AUTO_SCAN_WATCHED_FOLDERS = booleanPreferencesKey("auto_scan_watched_folders")
@@ -108,6 +122,8 @@ class PreferencesRepository(private val context: Context) {
         val PDF_DARK_INVERT = booleanPreferencesKey("pdf_dark_invert")
         val TTS_RATE = floatPreferencesKey("tts_rate")
         val TTS_PITCH = floatPreferencesKey("tts_pitch")
+        val TTS_LANGUAGE_TAG = stringPreferencesKey("tts_language_tag")
+        val TTS_VOICE_NAME = stringPreferencesKey("tts_voice_name")
         val LIBRARY_VIEW_MODE = stringPreferencesKey("library_view_mode")
         val LIBRARY_SORT_ORDER = stringPreferencesKey("library_sort_order")
     }
@@ -193,6 +209,7 @@ class PreferencesRepository(private val context: Context) {
             showContinueReading = prefs[Keys.SHOW_CONTINUE_READING] ?: true,
             showProgressBars = prefs[Keys.SHOW_PROGRESS_BARS] ?: true,
             showFormatBadges = prefs[Keys.SHOW_FORMAT_BADGES] ?: true,
+            showGridTitles = prefs[Keys.SHOW_GRID_TITLES] ?: true,
             showReaderFooter = prefs[Keys.SHOW_READER_FOOTER] ?: true,
             showClockInReader = prefs[Keys.SHOW_CLOCK_IN_READER] ?: false,
             showEtaInReader = prefs[Keys.SHOW_ETA_IN_READER] ?: true,
@@ -203,8 +220,25 @@ class PreferencesRepository(private val context: Context) {
                 "LIGHT" -> false
                 else -> null
             },
+            appThemeMode = prefs[Keys.APP_THEME_MODE]?.let { runCatching { AppThemeMode.valueOf(it) }.getOrNull() }
+                ?: when (prefs[Keys.APP_DARK_THEME]) {
+                    "DARK" -> AppThemeMode.DARK
+                    "LIGHT" -> AppThemeMode.LIGHT
+                    else -> AppThemeMode.SYSTEM
+                },
+            appPalette = prefs[Keys.APP_PALETTE]?.let { runCatching { AppPalette.valueOf(it) }.getOrNull() }
+                ?: AppPalette.PARCHMENT,
             appAccent = prefs[Keys.APP_ACCENT]?.let { runCatching { AppAccent.valueOf(it) }.getOrNull() }
                 ?: AppAccent.TERRACOTTA,
+            customAccentHex = prefs[Keys.CUSTOM_ACCENT_HEX],
+            accentAsPrimary = prefs[Keys.ACCENT_AS_PRIMARY] ?: false,
+            useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
+            appFontStyle = prefs[Keys.APP_FONT_STYLE]?.let { runCatching { AppFontStyle.valueOf(it) }.getOrNull() }
+                ?: AppFontStyle.EDITORIAL,
+            appCornerStyle = prefs[Keys.APP_CORNER_STYLE]?.let { runCatching { AppCornerStyle.valueOf(it) }.getOrNull() }
+                ?: AppCornerStyle.SOFT,
+            appCoverStyle = prefs[Keys.APP_COVER_STYLE]?.let { runCatching { AppCoverStyle.valueOf(it) }.getOrNull() }
+                ?: AppCoverStyle.CLASSIC,
             libraryDensity = prefs[Keys.LIBRARY_DENSITY]?.let { runCatching { LibraryDensity.valueOf(it) }.getOrNull() }
                 ?: LibraryDensity.COMFORTABLE,
             groupSeriesInLibrary = prefs[Keys.GROUP_SERIES_IN_LIBRARY] ?: true,
@@ -217,6 +251,8 @@ class PreferencesRepository(private val context: Context) {
             pdfDarkInvert = prefs[Keys.PDF_DARK_INVERT] ?: false,
             ttsRate = prefs[Keys.TTS_RATE] ?: 1.0f,
             ttsPitch = prefs[Keys.TTS_PITCH] ?: 1.0f,
+            ttsLanguageTag = prefs[Keys.TTS_LANGUAGE_TAG] ?: "",
+            ttsVoiceName = prefs[Keys.TTS_VOICE_NAME] ?: "",
             libraryViewMode = prefs[Keys.LIBRARY_VIEW_MODE]?.let { runCatching { LibraryViewMode.valueOf(it) }.getOrNull() }
                 ?: LibraryViewMode.GRID,
             librarySortOrder = prefs[Keys.LIBRARY_SORT_ORDER]?.let { runCatching { LibrarySortOrder.valueOf(it) }.getOrNull() }
@@ -282,17 +318,26 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.SHOW_CONTINUE_READING] = next.showContinueReading
             prefs[Keys.SHOW_PROGRESS_BARS] = next.showProgressBars
             prefs[Keys.SHOW_FORMAT_BADGES] = next.showFormatBadges
+            prefs[Keys.SHOW_GRID_TITLES] = next.showGridTitles
             prefs[Keys.SHOW_READER_FOOTER] = next.showReaderFooter
             prefs[Keys.SHOW_CLOCK_IN_READER] = next.showClockInReader
             prefs[Keys.SHOW_ETA_IN_READER] = next.showEtaInReader
             prefs[Keys.ENABLE_HIGHLIGHTS] = next.enableHighlights
             prefs[Keys.ENABLE_TTS] = next.enableTts
-            prefs[Keys.APP_DARK_THEME] = when (next.appDarkTheme) {
-                true -> "DARK"
-                false -> "LIGHT"
-                null -> "SYSTEM"
+            prefs[Keys.APP_DARK_THEME] = when (next.appThemeMode) {
+                AppThemeMode.DARK, AppThemeMode.AMOLED -> "DARK"
+                AppThemeMode.LIGHT -> "LIGHT"
+                AppThemeMode.SYSTEM -> "SYSTEM"
             }
+            prefs[Keys.APP_THEME_MODE] = next.appThemeMode.name
+            prefs[Keys.APP_PALETTE] = next.appPalette.name
             prefs[Keys.APP_ACCENT] = next.appAccent.name
+            if (next.customAccentHex != null) prefs[Keys.CUSTOM_ACCENT_HEX] = next.customAccentHex else prefs.remove(Keys.CUSTOM_ACCENT_HEX)
+            prefs[Keys.ACCENT_AS_PRIMARY] = next.accentAsPrimary
+            prefs[Keys.USE_DYNAMIC_COLOR] = next.useDynamicColor
+            prefs[Keys.APP_FONT_STYLE] = next.appFontStyle.name
+            prefs[Keys.APP_CORNER_STYLE] = next.appCornerStyle.name
+            prefs[Keys.APP_COVER_STYLE] = next.appCoverStyle.name
             prefs[Keys.LIBRARY_DENSITY] = next.libraryDensity.name
             prefs[Keys.GROUP_SERIES_IN_LIBRARY] = next.groupSeriesInLibrary
             prefs[Keys.AUTO_SCAN_WATCHED_FOLDERS] = next.autoScanWatchedFolders
@@ -304,6 +349,8 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.PDF_DARK_INVERT] = next.pdfDarkInvert
             prefs[Keys.TTS_RATE] = next.ttsRate
             prefs[Keys.TTS_PITCH] = next.ttsPitch
+            prefs[Keys.TTS_LANGUAGE_TAG] = next.ttsLanguageTag
+            prefs[Keys.TTS_VOICE_NAME] = next.ttsVoiceName
             prefs[Keys.LIBRARY_VIEW_MODE] = next.libraryViewMode.name
             prefs[Keys.LIBRARY_SORT_ORDER] = next.librarySortOrder.name
         }
