@@ -13,9 +13,16 @@
 ## Screenshots
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/sigma67auralpha-spec/Folio-eBook-Reader/main/screenshots/library.jpg" alt="Folio Library Screen" width="30%" />
-  <img src="https://raw.githubusercontent.com/sigma67auralpha-spec/Folio-eBook-Reader/main/screenshots/stats.jpg" alt="Folio Reading Journal & Streak Heatmap" width="30%" />
-  <img src="https://raw.githubusercontent.com/sigma67auralpha-spec/Folio-eBook-Reader/main/screenshots/settings.jpg" alt="Folio Personal Settings & Modular Toggles" width="30%" />
+  <img src="Marketing/folio_promo_hero_banner.jpg" alt="Folio Feature Banner" width="100%" />
+</p>
+
+<p align="center">
+  <img src="Marketing/folio_promo_showcase.jpg" alt="Folio App Showcase" width="100%" />
+</p>
+
+<p align="center">
+  <img src="Marketing/folio_promo_customization.jpg" alt="Folio Look Customization" width="49%" />
+  <img src="Marketing/folio_promo_reader_features.jpg" alt="Folio Reading Features" width="49%" />
 </p>
 
 ## Supported Formats (12)
