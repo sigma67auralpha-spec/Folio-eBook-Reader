@@ -1,8 +1,8 @@
 App: Folio
-Version Name: 1.4
-Version Code: 5
+Version Name: 1.5
+Version Code: 6
 Package / Application ID: com.aistudio.folioreader.kxmpzq
 Min SDK: 24
 Target SDK: 36
-APK File: Folio-v1.4.apk
+APK File: Folio-v1.5.apk
 Build Variant: debug (signed with debugConfig)
